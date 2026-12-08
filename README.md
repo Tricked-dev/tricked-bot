@@ -88,6 +88,52 @@ scheduled, rather than that the follow-up worker is disabled.
 * [twilight](https://github.com/twilight-rs/twilight) for Discord, PostgreSQL for storage
 * OpenRouter for chat models and memory embeddings (`OPENROUTER_EMBEDDING_MODEL`), and a separate decision model
   for memory recall and reply gating
+* Rust nightly, pinned in `rust-toolchain.toml`; the Nix flake and Docker image build with the same toolchain
+
+## Development
+
+```sh
+nix develop            # the pinned nightly with clippy, rustfmt and rust-analyzer, ffmpeg, qalc and PostgreSQL
+cargo clippy --all-targets
+cargo test
+TEST_DATABASE_URL=postgres://… cargo test -- --ignored db::   # storage tests; each makes and drops its own schema
+```
+
+`docs/FEATURES.md` lists everything the bot does. The code is laid out by what it handles:
+
+| Path | What it holds |
+| --- | --- |
+| `src/framework/` | The slash-command framework, built as the crate's library |
+| `src/commands/` | One file per slash command |
+| `src/events/` | Gateway events: server messages, DMs, edits and deletes, polls, typing |
+| `src/gags/` | Responders, dad jokes, `t!ratewaifu`, topics, nicknames, zalgo |
+| `src/quiz/` | Math and colour quizzes |
+| `src/ai/`, `src/decider/` | The Trickster and the decision model behind it |
+| `src/db/` | One module of queries per table |
+| `src/services/` | qalc, exchange rates, ffmpeg, the daily profile picture |
+| `src/web/` | The memory manager |
+
+A slash command is a type whose fields are its options. The doc comments become Discord's descriptions, the
+field types the option kinds, and `Option` fields are optional:
+
+```rust
+command! {
+    /// Show someone's level
+    pub struct Level as "level" {
+        /// The user to show the level of
+        user: Option<Id<UserMarker>>,
+    }
+}
+
+impl Command<Bot> for Level {
+    async fn run(self, cx: Ctx<'_, Bot>) -> Result<Reply, CommandError> {
+        // …
+    }
+}
+```
+
+Add its `Entry::of::<Level>()` to `commands::registry()`. The registry checks every command against Discord's
+naming and length rules at startup, and anything that fails is answered privately.
 
 ## License
 
