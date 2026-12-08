@@ -1,12 +1,10 @@
 //! Recorded speech: durable at-most-once STT claims, cached conversation text and Discord-ready audio.
 
 use super::{AiRequest, openrouter};
-use crate::{bot::Bot, db, ffmpeg};
+use crate::sync::{lock, read, write};
+use crate::{bot::Bot, db, services::ffmpeg};
+use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use color_eyre::{
-    Result,
-    eyre::{bail, eyre},
-};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, RwLock},
@@ -24,7 +22,7 @@ pub struct VoiceState {
 
 impl VoiceState {
     pub fn remember(&self, message: u64, text: String) {
-        let mut texts = self.texts.write().unwrap();
+        let mut texts = write(&self.texts);
         texts.insert(message, text);
         while texts.len() > 1000 {
             texts.pop_first();
@@ -32,7 +30,7 @@ impl VoiceState {
     }
 
     pub fn content(&self, message: u64, original: &str) -> String {
-        self.texts.read().unwrap().get(&message).map_or_else(
+        read(&self.texts).get(&message).map_or_else(
             || original.to_owned(),
             |text| format!("{original}\n[voice transcript] {text}").trim_start().to_owned(),
         )
@@ -45,18 +43,18 @@ pub async fn prepare(bot: &Arc<Bot>, message: &Message) -> Result<AiRequest> {
         return Ok(bot.snapshot(message));
     }
     let channel = message.channel_id.get();
-    let loaded = bot.voice.loaded_channels.lock().unwrap().contains(&channel);
+    let loaded = lock(&bot.voice.loaded_channels).contains(&channel);
     if !loaded {
-        for (id, text) in db::channel_voice_transcripts(&bot.db, channel).await? {
+        for (id, text) in db::voice::of_channel(&bot.db, channel).await? {
             bot.voice.remember(id, text);
         }
-        bot.voice.loaded_channels.lock().unwrap().insert(channel);
+        lock(&bot.voice.loaded_channels).insert(channel);
     }
     for msg in std::iter::once(message).chain(message.referenced_message.as_deref()) {
         if !msg.flags.is_some_and(|f| f.contains(MessageFlags::IS_VOICE_MESSAGE)) {
             continue;
         }
-        if bot.voice.texts.read().unwrap().contains_key(&msg.id.get()) {
+        if read(&bot.voice.texts).contains_key(&msg.id.get()) {
             continue;
         }
         let text = match transcript(bot, msg).await {
@@ -76,13 +74,13 @@ async fn transcript(bot: &Arc<Bot>, message: &Message) -> Result<String> {
     if model.is_empty() {
         bail!("transcription disabled");
     }
-    let attachment = message.attachments.first().ok_or_else(|| eyre!("voice message has no attachment"))?;
-    if db::claim_voice(&bot.db, message.id.get(), attachment.id.get(), message.channel_id.get(), model).await? {
+    let attachment = message.attachments.first().ok_or_else(|| anyhow!("voice message has no attachment"))?;
+    if db::voice::claim(&bot.db, message.id.get(), attachment.id.get(), message.channel_id.get(), model).await? {
         // Let the owner persist its result even if the gateway handler is cancelled mid-request.
         let (bot, msg) = (Arc::clone(bot), message.clone());
         tokio::spawn(async move {
             let result = super::timing::measure(msg.id, "stt", transcribe_attachment(&bot, &msg)).await;
-            db::finish_voice(&bot.db, msg.id.get(), result.as_deref().ok()).await?;
+            db::voice::finish(&bot.db, msg.id.get(), result.as_deref().ok()).await?;
             if let Ok(text) = &result {
                 bot.voice.remember(msg.id.get(), text.clone());
             }
@@ -92,16 +90,18 @@ async fn transcript(bot: &Arc<Bot>, message: &Message) -> Result<String> {
     }
     tokio::time::timeout(Duration::from_secs(100), async {
         loop {
-            match db::voice_transcript(&bot.db, message.id.get()).await? {
-                Some((status, text)) if status == "ready" => return Ok(text),
-                Some((status, _)) if status == "failed" => bail!("previous transcription failed; clip is not rebilled"),
+            match db::voice::get(&bot.db, message.id.get()).await? {
+                Some(db::voice::Transcript { status, text }) if status == "ready" => return Ok(text),
+                Some(db::voice::Transcript { status, .. }) if status == "failed" => {
+                    bail!("previous transcription failed; clip is not rebilled")
+                }
                 Some(_) => tokio::time::sleep(Duration::from_millis(100)).await,
                 None => bail!("transcription claim missing"),
             }
         }
     })
     .await
-    .map_err(|_| eyre!("transcription is pending or was interrupted; clip is not rebilled"))?
+    .map_err(|_| anyhow!("transcription is pending or was interrupted; clip is not rebilled"))?
 }
 
 fn allowed_audio_url(raw: &str) -> bool {
@@ -131,7 +131,7 @@ async fn transcribe_attachment(bot: &Bot, message: &Message) -> Result<String> {
     let wav = ffmpeg::run(pcm, &["-f", "s16le", "-ac", "1", "-ar", "16000"], &["-f", "wav"]).await?;
     bot.ai
         .as_ref()
-        .ok_or_else(|| eyre!("OpenRouter not configured"))?
+        .ok_or_else(|| anyhow!("OpenRouter not configured"))?
         .transcribe(&bot.config.openrouter_stt_model, &wav)
         .await
 }
@@ -175,7 +175,7 @@ pub async fn synthesize(bot: &Bot, text: &str) -> Result<VoiceClip> {
     let bytes = bot
         .ai
         .as_ref()
-        .ok_or_else(|| eyre!("OpenRouter not configured"))?
+        .ok_or_else(|| anyhow!("OpenRouter not configured"))?
         .speech(&bot.config.openrouter_tts_model, bot.config.openrouter_tts_voice.as_deref(), text)
         .await?;
     encode(bytes, text.to_owned()).await
@@ -267,8 +267,8 @@ mod tests {
     }
     #[tokio::test]
     async fn transcript_content_does_not_replace_raw_gateway_text() {
-        let bot = crate::bot::tests::test_bot();
-        let msg = crate::bot::tests::message(10, 2, "alice", "caption");
+        let bot = crate::testing::test_bot();
+        let msg = crate::testing::message(10, 2, "alice", "caption");
         bot.voice.remember(10, "hello from audio".into());
         bot.cache.update(&twilight_gateway::Event::MessageCreate(Box::new(
             twilight_model::gateway::payload::incoming::MessageCreate(msg.clone()),
@@ -284,7 +284,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "calls the selected live TTS and STT APIs on synthetic text; no Discord posts"]
     async fn live_selected_speech_models_round_trip_native_audio() {
-        let mut bot = crate::bot::tests::test_bot();
+        let mut bot = crate::testing::test_bot();
         bot.config.openrouter_api_key = Some(std::env::var("OPENROUTER_API_KEY").expect("API key"));
         bot.config.openrouter_base_url = "https://openrouter.ai/api/v1".into();
         bot.config.openrouter_tts_model = "fish-audio/s1-20260729".into();

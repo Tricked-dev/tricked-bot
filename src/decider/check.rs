@@ -1,5 +1,6 @@
 //! Background check on ordinary messages: should a memory be written, and should the bot chime in unprompted?
 
+use crate::sync::lock;
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -113,11 +114,11 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             qs.insert("followup".into(), questions::followup());
             let now = Instant::now();
             if !req.message.trim().is_empty()
-                && bot.note_cooldown.lock().unwrap().is_open(channel, note_period(cfg, channel), now)
+                && lock(&bot.note_cooldown).is_open(channel, note_period(cfg, channel), now)
             {
                 qs.insert("wrong_claim".into(), questions::wrong_claim());
             }
-            if bot.ruling_cooldown.lock().unwrap().is_open(channel, ruling_period(cfg, channel), now) {
+            if lock(&bot.ruling_cooldown).is_open(channel, ruling_period(cfg, channel), now) {
                 if several_speakers(&req) {
                     qs.insert("argument".into(), questions::argument());
                 }
@@ -148,8 +149,8 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
         let claimed_at = Instant::now();
         let interjection = decide_interjection(
             cfg,
-            &mut bot.note_cooldown.lock().unwrap(),
-            &mut bot.ruling_cooldown.lock().unwrap(),
+            &mut lock(&bot.note_cooldown),
+            &mut lock(&bot.ruling_cooldown),
             channel,
             claimed_at,
             InterjectionScores { wrong_claim, argument, poll: scores.get("poll").copied() },
@@ -159,7 +160,7 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             questions::recent(&req).iter().chain(&req.reply_target).any(|line| line.starts_with(&speaker));
         let ReplyDecision { wants, responding, fire } = decide_reply(
             cfg,
-            &mut bot.reply_gate.lock().unwrap(),
+            &mut lock(&bot.reply_gate),
             channel,
             reply,
             followup,
@@ -179,15 +180,8 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             if let Some(kind) = interjection {
                 let posted = deliver_interjection(&bot, &req, kind, claimed_at).await;
                 if !posted && crate::ai::reply::is_current(&bot, &req) {
-                    let fallback = decide_reply(
-                        cfg,
-                        &mut bot.reply_gate.lock().unwrap(),
-                        channel,
-                        reply,
-                        followup,
-                        bot_in_context,
-                        false,
-                    );
+                    let fallback =
+                        decide_reply(cfg, &mut lock(&bot.reply_gate), channel, reply, followup, bot_in_context, false);
                     tracing::info!(target: "decider", kind = "interjection_fallback", channel,
                         msg_id = %req.message_id, fire = fallback.fire);
                     if fallback.fire {
@@ -215,7 +209,7 @@ struct InterjectionClaim<'a> {
 
 impl Drop for InterjectionClaim<'_> {
     fn drop(&mut self) {
-        self.cooldown.lock().unwrap().finish(self.channel, self.claimed_at, self.posted, Instant::now());
+        lock(self.cooldown).finish(self.channel, self.claimed_at, self.posted, Instant::now());
     }
 }
 
@@ -361,10 +355,10 @@ mod tests {
                 Json(json!({"choices": [{"message": {"content": "{\"note\":null,\"action\":\"none\"}"}}]}))
             }),
         );
-        let address = crate::test_util::serve(app).await;
+        let address = crate::testing::serve(app).await;
         for model_available in [true, false] {
             for kind in [Interjection::Note, Interjection::Ruling, Interjection::Poll] {
-                let mut bot = crate::bot::tests::test_bot();
+                let mut bot = crate::testing::test_bot();
                 bot.config = live_config();
                 bot.config.openrouter_base_url = format!("http://{address}");
                 bot.config.openrouter_api_key = model_available.then(|| "test-key".into());
@@ -375,8 +369,8 @@ mod tests {
                 let now = Instant::now();
                 let selected = decide_interjection(
                     &bot.config,
-                    &mut bot.note_cooldown.lock().unwrap(),
-                    &mut bot.ruling_cooldown.lock().unwrap(),
+                    &mut lock(&bot.note_cooldown),
+                    &mut lock(&bot.ruling_cooldown),
                     channel,
                     now,
                     InterjectionScores {
@@ -388,16 +382,12 @@ mod tests {
                 assert_eq!(selected, Some(kind));
                 deliver_interjection(&bot, &req, kind, now).await;
                 let open = match kind {
-                    Interjection::Note => bot.note_cooldown.lock().unwrap().is_open(
-                        channel,
-                        note_period(&bot.config, channel),
-                        Instant::now(),
-                    ),
-                    Interjection::Ruling | Interjection::Poll => bot.ruling_cooldown.lock().unwrap().is_open(
-                        channel,
-                        ruling_period(&bot.config, channel),
-                        Instant::now(),
-                    ),
+                    Interjection::Note => {
+                        lock(&bot.note_cooldown).is_open(channel, note_period(&bot.config, channel), Instant::now())
+                    }
+                    Interjection::Ruling | Interjection::Poll => {
+                        lock(&bot.ruling_cooldown).is_open(channel, ruling_period(&bot.config, channel), Instant::now())
+                    }
                 };
                 assert!(open, "{kind:?} must remain eligible after no post; model_available={model_available}");
             }
@@ -415,10 +405,10 @@ mod tests {
             .route("/chat/completions", post(|| async {
                 Json(json!({"choices": [{"message": {"content": "{\"note\":\"bats can see\",\"action\":\"poll\",\"question\":\"who wins?\",\"answers\":[\"alice\",\"bob\"]}"}}]}))
             }))
-            .fallback(any(|| async { Json(crate::bot::tests::message(42, 3, "bot", "posted")) }));
-        let address = crate::test_util::serve(app).await;
+            .fallback(any(|| async { Json(crate::testing::message(42, 3, "bot", "posted")) }));
+        let address = crate::testing::serve(app).await;
         for kind in [Interjection::Note, Interjection::Ruling, Interjection::Poll] {
-            let mut bot = crate::bot::tests::test_bot();
+            let mut bot = crate::testing::test_bot();
             bot.config = live_config();
             bot.config.openrouter_base_url = format!("http://{address}");
             bot.config.openrouter_api_key = Some("test-key".into());
@@ -430,7 +420,7 @@ mod tests {
                 .build()
                 .into();
             let bot = Arc::new(bot);
-            let source = crate::bot::tests::message(10, 2, "alice", "miku or teto?");
+            let source = crate::testing::message(10, 2, "alice", "miku or teto?");
             bot.cache.update(&twilight_gateway::Event::MessageCreate(Box::new(
                 twilight_model::gateway::payload::incoming::MessageCreate(source.clone()),
             )));
@@ -440,8 +430,8 @@ mod tests {
             assert_eq!(
                 decide_interjection(
                     &bot.config,
-                    &mut bot.note_cooldown.lock().unwrap(),
-                    &mut bot.ruling_cooldown.lock().unwrap(),
+                    &mut lock(&bot.note_cooldown),
+                    &mut lock(&bot.ruling_cooldown),
                     channel,
                     now,
                     InterjectionScores {
@@ -457,7 +447,7 @@ mod tests {
                 Interjection::Note => &bot.note_cooldown,
                 Interjection::Ruling | Interjection::Poll => &bot.ruling_cooldown,
             };
-            assert!(!cooldown.lock().unwrap().is_open(channel, Duration::from_secs(1), Instant::now()));
+            assert!(!lock(cooldown).is_open(channel, Duration::from_secs(1), Instant::now()));
         }
     }
 
@@ -465,9 +455,9 @@ mod tests {
     fn abandoned_interjection_releases_its_reservation() {
         let cooldown = std::sync::Mutex::new(Cooldown::default());
         let now = Instant::now();
-        assert!(cooldown.lock().unwrap().try_claim(1, Duration::from_secs(3600), now));
+        assert!(lock(&cooldown).try_claim(1, Duration::from_secs(3600), now));
         drop(InterjectionClaim { cooldown: &cooldown, channel: 1, claimed_at: now, posted: false });
-        assert!(cooldown.lock().unwrap().is_open(1, Duration::from_secs(3600), now));
+        assert!(lock(&cooldown).is_open(1, Duration::from_secs(3600), now));
     }
     #[test]
     fn open_choices_use_channel_thresholds_and_share_the_ruling_cooldown() {
@@ -519,10 +509,10 @@ mod tests {
             )
             .fallback(any(move |Json(body): Json<Value>| {
                 sent.send(body).unwrap();
-                async { Json(crate::bot::tests::message(42, 3, "bot", "")) }
+                async { Json(crate::testing::message(42, 3, "bot", "")) }
             }));
-        let address = crate::test_util::serve(app).await;
-        let mut bot = crate::bot::tests::test_bot();
+        let address = crate::testing::serve(app).await;
+        let mut bot = crate::testing::test_bot();
         bot.config = live_config();
         bot.config.decider_check_timeout_ms = 2000;
         bot.config.openrouter_base_url = format!("http://{address}");
@@ -538,7 +528,7 @@ mod tests {
             .ratelimiter(None)
             .build()
             .into();
-        let source = crate::bot::tests::message(10, 2, "alice", "miku or teto, who is better?");
+        let source = crate::testing::message(10, 2, "alice", "miku or teto, who is better?");
         bot.cache.update(&twilight_gateway::Event::MessageCreate(Box::new(
             twilight_model::gateway::payload::incoming::MessageCreate(source.clone()),
         )));

@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use color_eyre::{
-    Result,
-    eyre::{bail, eyre},
-};
+use anyhow::{Result, anyhow, bail};
 use futures_util::{Stream, StreamExt, stream};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -260,7 +257,7 @@ impl OpenRouter {
         let text = result["text"]
             .as_str()
             .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| eyre!("Speech transcription returned no text"))?;
+            .ok_or_else(|| anyhow!("Speech transcription returned no text"))?;
         Ok(text.trim().chars().take(12000).collect())
     }
 
@@ -272,7 +269,7 @@ impl OpenRouter {
             .into_iter()
             .next()
             .and_then(|choice| choice.message.content)
-            .ok_or_else(|| eyre!("OpenRouter returned no content"))?;
+            .ok_or_else(|| anyhow!("OpenRouter returned no content"))?;
         match text.trim() {
             "" => bail!("OpenRouter returned empty content"),
             text => Ok(text.to_owned()),
@@ -363,7 +360,7 @@ mod tests {
     }
 
     async fn client(app: Router) -> OpenRouter {
-        let base = format!("http://{}", crate::test_util::serve(app).await);
+        let base = format!("http://{}", crate::testing::serve(app).await);
         let config = Config { openrouter_api_key: Some("key".into()), openrouter_base_url: base, ..Config::default() };
         OpenRouter::from_config(Client::new(), &config).unwrap()
     }

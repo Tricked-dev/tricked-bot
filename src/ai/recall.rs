@@ -2,7 +2,7 @@
 
 use std::{cmp::Reverse, collections::HashMap, time::Duration};
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 
 use super::{AiRequest, embeddings, timing};
 use crate::{
@@ -92,13 +92,13 @@ fn shortlist(memories: Vec<Memory>, similarity: &HashMap<i64, f32>) -> Vec<Memor
 
 /// Similarity of each of the author's embedded memories to the message and its recent context.
 async fn similarity(bot: &Bot, req: &AiRequest) -> Result<HashMap<i64, f32>> {
-    let ai = embeddings::client(bot).ok_or_else(|| eyre!("embeddings not configured"))?;
+    let ai = embeddings::client(bot).ok_or_else(|| anyhow!("embeddings not configured"))?;
     let model = &bot.config.openrouter_embedding_model;
     let query = format!("{}\n{}: {}", questions::recent(req).join("\n"), req.user_name, req.message);
     let input = [query.trim_start().to_owned()];
     let (query, stored) = tokio::try_join!(
         ai.embed(model, &input, embeddings::DIMENSIONS, EMBED_TIMEOUT),
-        db::memory_embeddings(&bot.db, req.user_id.get(), model),
+        db::memories::embeddings(&bot.db, req.user_id.get(), model),
     )?;
     Ok(similarities(&query[0], stored))
 }
@@ -106,7 +106,8 @@ async fn similarity(bot: &Bot, req: &AiRequest) -> Result<HashMap<i64, f32>> {
 /// Shortlists memories by embedding similarity, then has the decider rank their names and content snippets. Full
 /// content is used only in the final reply prompt.
 pub async fn select(bot: &Bot, req: &AiRequest) -> Result<Vec<Memory>> {
-    let mut memories = timing::measure(req.message_id, "memory_db", db::memories(&bot.db, req.user_id.get())).await?;
+    let mut memories =
+        timing::measure(req.message_id, "memory_db", db::memories::of_user(&bot.db, req.user_id.get())).await?;
     if memories.is_empty() {
         return Ok(memories);
     }
@@ -127,7 +128,7 @@ pub async fn select(bot: &Bot, req: &AiRequest) -> Result<Vec<Memory>> {
     }
     let ranked = memories.len();
     let decider =
-        bot.recall_decider.as_ref().or(bot.decider.as_ref()).ok_or_else(|| eyre!("decider not configured"))?;
+        bot.recall_decider.as_ref().or(bot.decider.as_ref()).ok_or_else(|| anyhow!("decider not configured"))?;
     let (options, none) = choice_options(&memories);
     let probabilities = decider
         .choice(

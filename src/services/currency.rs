@@ -2,10 +2,10 @@
 
 use std::{collections::HashMap, fmt::Write, sync::Arc, time::Duration};
 
-use color_eyre::{Result, eyre::bail};
+use anyhow::{Result, bail};
 use serde::Deserialize;
 
-use crate::bot::Bot;
+use crate::{bot::Bot, sync::write};
 
 /// A currency the conversion commands support, with a fallback rate per US dollar for when the API is down.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,7 +70,7 @@ pub fn spawn_refresh(bot: Arc<Bot>) {
             match fetch(&bot.web).await {
                 Ok(rates) => {
                     tracing::info!("Loaded {} currency exchange rates", rates.0.len());
-                    *bot.currency.write().unwrap() = rates;
+                    *write(&bot.currency) = rates;
                 }
                 Err(error) => tracing::warn!("Failed to fetch currency rates: {error}"),
             }

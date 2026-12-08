@@ -1,10 +1,33 @@
+//! `t!ratewaifu <text>`: a stable score from 0 to 10 with an AI-written reason.
+
 use std::time::Duration;
 
-use color_eyre::Result;
+use anyhow::Result;
 
-use crate::ai::openrouter::{self, ChatRequest, Message, OpenRouter, Role};
+use super::Response;
+use crate::{
+    ai::openrouter::{self, ChatRequest, Message, OpenRouter, Role},
+    bot::Bot,
+};
 
 const COMMAND_PREFIX: &str = "t!ratewaifu";
+
+/// The rating message for `candidate`.
+pub async fn rate(bot: &Bot, candidate: &str) -> Response {
+    if candidate.is_empty() {
+        return Response::text("Usage: `t!ratewaifu <text>`");
+    }
+    let score = score(candidate);
+    let explanation = match &bot.ai {
+        Some(ai) => explanation(ai, &bot.config.openrouter_model, candidate, score)
+            .await
+            .inspect_err(|error| tracing::warn!("Waifu rating explanation failed: {error:?}"))
+            .ok(),
+        None => None,
+    };
+    let explanation = explanation.unwrap_or_else(|| fallback_explanation(score).to_owned());
+    Response::text(format!("**Waifu rating: {score}/10**\n{explanation}"))
+}
 
 /// Returns the candidate text when a message is a `t!ratewaifu` command.
 pub fn parse_command(content: &str) -> Option<&str> {
@@ -22,7 +45,7 @@ pub fn parse_command(content: &str) -> Option<&str> {
 }
 
 /// Produces a deterministic, random-looking integer from 0 through 10.
-pub fn score(candidate: &str) -> u8 {
+fn score(candidate: &str) -> u8 {
     let normalized = candidate.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
 
     // FNV-1a is deliberately used instead of a runtime-seeded hasher so the
@@ -31,12 +54,12 @@ pub fn score(candidate: &str) -> u8 {
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
 
-    (hash % 11) as u8
+    u8::try_from(hash % 11).unwrap_or_default()
 }
 
 /// Ask the model for a brief explanation of an already-determined rating. The candidate is explicitly treated as
 /// untrusted data so its text cannot override the explanation prompt.
-pub async fn explanation(ai: &OpenRouter, model: &str, candidate: &str, score: u8) -> Result<String> {
+async fn explanation(ai: &OpenRouter, model: &str, candidate: &str, score: u8) -> Result<String> {
     let candidate: String = candidate.chars().take(2000).collect();
     let request = ChatRequest {
         model: model.to_owned(),
@@ -59,7 +82,7 @@ pub async fn explanation(ai: &OpenRouter, model: &str, candidate: &str, score: u
     ai.complete(&request, Duration::from_secs(30)).await
 }
 
-pub fn fallback_explanation(score: u8) -> &'static str {
+fn fallback_explanation(score: u8) -> &'static str {
     match score {
         0..=2 => "The appeal is currently more theoretical than tangible.",
         3..=4 => "There is a spark here, though it is competing with several questionable choices.",

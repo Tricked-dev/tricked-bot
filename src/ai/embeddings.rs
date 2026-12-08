@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use color_eyre::Result;
+use anyhow::Result;
 use deadpool_postgres::Pool;
 
 use super::openrouter::OpenRouter;
@@ -30,13 +30,13 @@ fn text(memory: &Memory) -> String {
 async fn embed_pending(db: &Pool, ai: &OpenRouter, model: &str) -> Result<u64> {
     let mut stored = 0;
     loop {
-        let pending = db::unembedded_memories(db, model, BATCH).await?;
+        let pending = db::memories::unembedded(db, model, BATCH).await?;
         if pending.is_empty() {
             return Ok(stored);
         }
         let texts: Vec<_> = pending.iter().map(text).collect();
         let embeddings = ai.embed(model, &texts, DIMENSIONS, Duration::from_secs(60)).await?;
-        let batch = db::store_embeddings(db, model, &pending, &embeddings).await?;
+        let batch = db::memories::store_embeddings(db, model, &pending, &embeddings).await?;
         stored += batch;
         // A batch lost entirely to concurrent edits is retried on the next sweep instead of spinning here.
         if pending.len() < BATCH || batch == 0 {

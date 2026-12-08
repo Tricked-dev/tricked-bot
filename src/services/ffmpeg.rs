@@ -2,10 +2,7 @@
 
 use std::{io::Write, time::Duration};
 
-use color_eyre::{
-    Result,
-    eyre::{bail, eyre},
-};
+use anyhow::{Result, anyhow, bail};
 use tokio::process::Command;
 
 /// ffmpeg is killed once it has run this long.
@@ -33,7 +30,7 @@ pub async fn run(input: Vec<u8>, input_args: &[&str], output_args: &[&str]) -> R
         .args(["-filter_threads", "1", "-threads", "1"])
         .args(output_args)
         .arg("pipe:1");
-    let output = tokio::time::timeout(TIMEOUT, command.output()).await.map_err(|_| eyre!("ffmpeg timed out"))??;
+    let output = tokio::time::timeout(TIMEOUT, command.output()).await.map_err(|_| anyhow!("ffmpeg timed out"))??;
     if !output.status.success() || output.stdout.is_empty() {
         bail!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr).trim());
     }

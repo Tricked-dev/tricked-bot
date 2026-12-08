@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 use deadpool_postgres::Pool;
 
 use super::{memory::AuthorLocks, recall::LIMIT};
@@ -28,7 +28,7 @@ pub async fn clean_user(db: &Pool, decider: &Decider, locks: &AuthorLocks, autho
         return Ok(());
     };
     loop {
-        let memories = db::memories(db, author).await?;
+        let memories = db::memories::of_user(db, author).await?;
         if memories.len() <= LIMIT {
             break;
         }
@@ -48,12 +48,12 @@ pub async fn clean_user(db: &Pool, decider: &Decider, locks: &AuthorLocks, autho
         let (id, _) = result
             .iter()
             .max_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
-            .ok_or_else(|| eyre!("decider returned no choice"))?;
+            .ok_or_else(|| anyhow!("decider returned no choice"))?;
         let chosen = candidates
             .iter()
             .find(|m| questions::memory_id(m) == *id)
-            .ok_or_else(|| eyre!("decider chose an unknown memory"))?;
-        if !db::archive_overflow_memory(db, chosen, LIMIT).await? {
+            .ok_or_else(|| anyhow!("decider chose an unknown memory"))?;
+        if !db::memories::archive_overflow(db, chosen, LIMIT).await? {
             break;
         }
         tracing::info!(target: "decider", kind = "memory_cleanup", user = author, memory = chosen.id, "Archived old memory above {LIMIT} limit");
@@ -71,7 +71,7 @@ pub fn spawn(bot: Arc<Bot>) {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            let authors = match db::users_over_memory_limit(&bot.db, LIMIT).await {
+            let authors = match db::memories::users_over_limit(&bot.db, LIMIT).await {
                 Ok(authors) => authors,
                 Err(error) => {
                     tracing::warn!(target: "decider", kind = "memory_cleanup", %error, "Cleanup scan failed");

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 use rand::seq::IndexedRandom;
 use serde::Deserialize;
 
@@ -136,9 +136,9 @@ async fn klipy(client: &reqwest::Client, key: &str, query: &str) -> Result<Optio
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|error| eyre!("Klipy search failed: {}", error.without_url()))?
+        .map_err(|error| anyhow!("Klipy search failed: {}", error.without_url()))?
         .error_for_status()
-        .map_err(|error| eyre!("Klipy search failed: {}", error.without_url()))?
+        .map_err(|error| anyhow!("Klipy search failed: {}", error.without_url()))?
         .json()
         .await?;
     Ok(klipy_urls(response).choose(&mut rand::rng()).cloned())

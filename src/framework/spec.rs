@@ -1,0 +1,167 @@
+//! What Discord is told of a command and its options, fixed at compile time.
+
+use twilight_model::application::command::{
+    Command as DiscordCommand, CommandOption, CommandOptionType, CommandOptionValue, CommandType,
+};
+use twilight_model::id::Id;
+
+use super::Param;
+
+/// A doc comment as a description: without the space rustdoc keeps after `///`.
+#[must_use]
+pub const fn doc(text: &'static str) -> &'static str {
+    text.trim_ascii()
+}
+
+/// The limits an option's value is held to, by Discord and again when it is read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// The least a number may be.
+    pub min_value: Option<f64>,
+    /// The most a number may be.
+    pub max_value: Option<f64>,
+    /// The fewest characters text may have.
+    pub min_length: Option<u16>,
+    /// The most characters text may have.
+    pub max_length: Option<u16>,
+}
+
+impl Limits {
+    /// No limits.
+    pub const NONE: Self = Self { min_value: None, max_value: None, min_length: None, max_length: None };
+
+    /// Numbers from `min` to `max`.
+    #[must_use]
+    pub const fn range(min: f64, max: f64) -> Self {
+        Self { min_value: Some(min), max_value: Some(max), min_length: None, max_length: None }
+    }
+
+    /// Text from `min` to `max` characters long.
+    #[must_use]
+    pub const fn length(min: u16, max: u16) -> Self {
+        Self { min_value: None, max_value: None, min_length: Some(min), max_length: Some(max) }
+    }
+}
+
+/// One option of a command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OptionSpec {
+    /// The kind of value it holds.
+    pub kind: CommandOptionType,
+    /// Its name, as a user types it.
+    pub name: &'static str,
+    /// What Discord shows under it.
+    pub description: &'static str,
+    /// Whether it must be given.
+    pub required: bool,
+    /// What its value is held to.
+    pub limits: Limits,
+}
+
+impl OptionSpec {
+    /// The option a `T` is read from, named `name`.
+    #[must_use]
+    pub const fn of<T: Param>(name: &'static str, description: &'static str) -> Self {
+        Self { kind: T::KIND, name, description, required: T::REQUIRED, limits: Limits::NONE }
+    }
+
+    /// The same, held to `limits`.
+    #[must_use]
+    pub const fn limits(self, limits: Limits) -> Self {
+        Self { limits, ..self }
+    }
+
+    fn discord(&self) -> CommandOption {
+        let number = |value: Option<f64>| value.map(CommandOptionValue::Number);
+        CommandOption {
+            autocomplete: None,
+            channel_types: None,
+            choices: None,
+            description: self.description.to_owned(),
+            description_localizations: None,
+            kind: self.kind,
+            max_length: self.limits.max_length,
+            max_value: number(self.limits.max_value),
+            min_length: self.limits.min_length,
+            min_value: number(self.limits.min_value),
+            name: self.name.to_owned(),
+            name_localizations: None,
+            options: None,
+            required: Some(self.required),
+        }
+    }
+}
+
+/// A slash command as Discord is told of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandSpec {
+    /// What a user types after `/`.
+    pub name: &'static str,
+    /// What Discord shows beside it.
+    pub description: &'static str,
+    /// Its options, in the order of the command's fields.
+    pub options: &'static [OptionSpec],
+}
+
+impl CommandSpec {
+    /// The option named `name`.
+    #[must_use]
+    pub fn option(&self, name: &str) -> Option<&'static OptionSpec> {
+        self.options.iter().find(|option| option.name == name)
+    }
+
+    /// The command in the shape Discord registers. Required options come first, as Discord demands.
+    #[must_use]
+    pub fn discord(&self) -> DiscordCommand {
+        let mut options: Vec<_> = self.options.iter().map(OptionSpec::discord).collect();
+        options.sort_by_key(|option| option.required != Some(true));
+        #[expect(deprecated, reason = "twilight still has the field Discord replaced with contexts")]
+        DiscordCommand {
+            application_id: None,
+            contexts: None,
+            default_member_permissions: None,
+            dm_permission: None,
+            description: self.description.to_owned(),
+            description_localizations: None,
+            guild_id: None,
+            id: None,
+            integration_types: None,
+            kind: CommandType::ChatInput,
+            name: self.name.to_owned(),
+            name_localizations: None,
+            nsfw: None,
+            options,
+            version: Id::new(1),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use twilight_model::id::{Id, marker::UserMarker};
+
+    use super::*;
+
+    #[test]
+    fn docs_lose_their_leading_space() {
+        assert_eq!(doc(" Show someone's level"), "Show someone's level");
+    }
+
+    #[test]
+    fn required_options_are_registered_first() {
+        const SPEC: CommandSpec = CommandSpec {
+            name: "pick",
+            description: "Pick one",
+            options: &[
+                OptionSpec::of::<Option<Id<UserMarker>>>("who", "Someone"),
+                OptionSpec::of::<f64>("amount", "How much").limits(Limits::range(1.0, 10.0)),
+            ],
+        };
+        let command = SPEC.discord();
+        let names: Vec<_> = command.options.iter().map(|option| option.name.as_str()).collect();
+        assert_eq!(names, ["amount", "who"]);
+        assert_eq!(command.options[0].min_value, Some(CommandOptionValue::Number(1.0)));
+        assert_eq!(command.options[1].kind, CommandOptionType::User);
+        assert_eq!(command.options[1].required, Some(false));
+    }
+}

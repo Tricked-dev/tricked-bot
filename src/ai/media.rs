@@ -2,8 +2,8 @@
 
 use std::{collections::HashSet, fmt::Write as _};
 
+use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use color_eyre::{Result, eyre::eyre};
 use futures_util::future::join_all;
 use twilight_model::{
     channel::Message,
@@ -11,7 +11,7 @@ use twilight_model::{
 };
 
 use super::openrouter::{Content, ImageUrl, Part};
-use crate::ffmpeg;
+use crate::services::ffmpeg;
 
 const MAX_IMAGES: usize = 4;
 const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -107,7 +107,7 @@ fn format(bytes: &[u8], gif_video: bool) -> Result<&'static str> {
     } else if gif_video && bytes.get(4..8) == Some(b"ftyp") {
         Ok("mov")
     } else {
-        Err(eyre!("unsupported image format"))
+        Err(anyhow!("unsupported image format"))
     }
 }
 
@@ -131,23 +131,23 @@ async fn first_frame(bytes: Vec<u8>, gif_video: bool) -> Result<Vec<u8>> {
     )
     .await?;
     if !png.starts_with(PNG_MAGIC) {
-        return Err(eyre!("could not decode image's first frame"));
+        return Err(anyhow!("could not decode image's first frame"));
     }
     Ok(png)
 }
 
 async fn download(client: &reqwest::Client, source: &MediaSource) -> Result<Vec<u8>> {
     if !allowed_url(&source.url) {
-        return Err(eyre!("unsupported image host"));
+        return Err(anyhow!("unsupported image host"));
     }
     let mut response = client.get(&source.url).send().await?.error_for_status()?;
     if response.content_length().is_some_and(|size| size > MAX_BYTES as u64) {
-        return Err(eyre!("image exceeds 10 MiB limit"));
+        return Err(anyhow!("image exceeds 10 MiB limit"));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if bytes.len() + chunk.len() > MAX_BYTES {
-            return Err(eyre!("image exceeds 10 MiB limit"));
+            return Err(anyhow!("image exceeds 10 MiB limit"));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -189,7 +189,7 @@ mod tests {
     use serde_json::json;
 
     fn message() -> Message {
-        crate::bot::tests::message(42, 3, "alice", "")
+        crate::testing::message(42, 3, "alice", "")
     }
 
     #[test]

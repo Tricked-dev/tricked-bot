@@ -280,7 +280,7 @@ impl Bot {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::bot::tests::{message, test_bot};
+    use crate::testing::{message, test_bot};
     use twilight_model::gateway::{event::Event, payload::incoming::MessageCreate};
 
     /// A request from alice with no conversation around it.

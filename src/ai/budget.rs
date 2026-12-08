@@ -2,7 +2,7 @@
 
 use std::io;
 
-use color_eyre::{Result, eyre::bail};
+use anyhow::{Result, bail};
 
 use super::openrouter::{ChatRequest, Content, Part};
 
@@ -34,9 +34,12 @@ impl io::Write for ByteCount {
 
 fn serialized_len(value: &impl serde::Serialize) -> u64 {
     let mut count = ByteCount::default();
-    // Writing to a counter can't fail, and neither can serializing strings and plain structs.
-    serde_json::to_writer(&mut count, value).expect("request serializes");
-    count.0
+    // Writing to a counter can't fail, and neither can serializing strings and plain structs. Should it ever, the
+    // request counts as too large to send.
+    match serde_json::to_writer(&mut count, value) {
+        Ok(()) => count.0,
+        Err(_) => u64::MAX,
+    }
 }
 
 /// Length of `text` inside a JSON string, escapes included.

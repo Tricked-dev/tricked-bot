@@ -1,11 +1,13 @@
-use rand::{RngExt, seq::IndexedRandom};
+//! Text haunted by combining marks.
+
+use rand::RngExt;
 
 /// Stacks one or two random combining marks above and below every character.
 pub fn zalgify(text: &str) -> String {
     let mut rng = rand::rng();
     let mut marks = |set: &[char], out: &mut String| {
         for _ in 0..if rng.random_ratio(1, 3) { 2 } else { 1 } {
-            out.push(*set.choose(&mut rng).unwrap());
+            out.push(set[rng.random_range(0..set.len())]);
         }
     };
     let mut zalgo = String::with_capacity(text.len() * 6);

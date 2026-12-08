@@ -11,10 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use color_eyre::{
-    Result,
-    eyre::{WrapErr, eyre},
-};
+use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,7 +42,7 @@ struct Response {
 
 fn validate_probability(p: f32) -> Result<f32> {
     if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-        return Err(eyre!("invalid probability {p}"));
+        return Err(anyhow!("invalid probability {p}"));
     }
     Ok(p)
 }
@@ -55,7 +52,7 @@ fn validate_choice(
     probabilities: HashMap<String, f32>,
 ) -> Result<HashMap<String, f32>> {
     if probabilities.len() != options.len() || options.keys().any(|id| !probabilities.contains_key(id)) {
-        return Err(eyre!("choice response does not match requested options"));
+        return Err(anyhow!("choice response does not match requested options"));
     }
     for p in probabilities.values() {
         validate_probability(*p)?;
@@ -63,7 +60,7 @@ fn validate_choice(
     let sum: f32 = probabilities.values().sum();
     // Wire probabilities are rounded to four decimals, including 255-option lists.
     if (sum - 1.0).abs() > 0.02 {
-        return Err(eyre!("choice probabilities are not normalized"));
+        return Err(anyhow!("choice probabilities are not normalized"));
     }
     Ok(probabilities)
 }
@@ -80,7 +77,7 @@ impl Decider {
     pub fn new(http: reqwest::Client, url: String, token: String) -> Result<Self> {
         let endpoint = reqwest::Url::parse(&url)?;
         if !matches!(endpoint.scheme(), "http" | "https") || endpoint.host_str().is_none() {
-            return Err(eyre!("decider URL must be HTTP(S) with a host"));
+            return Err(anyhow!("decider URL must be HTTP(S) with a host"));
         }
         Ok(Self { http, url, token, in_flight: Arc::new(tokio::sync::Semaphore::new(1)) })
     }
@@ -104,7 +101,7 @@ impl Decider {
         timeout: Duration,
     ) -> Result<HashMap<String, f32>> {
         if !(2..=255).contains(&options.len()) {
-            return Err(eyre!("choice requires 2..255 options"));
+            return Err(anyhow!("choice requires 2..255 options"));
         }
         tokio::time::timeout(timeout, async {
             let queued = Instant::now();
@@ -120,7 +117,7 @@ impl Decider {
                 .answers
                 .remove("selection")
                 .and_then(|answer| answer.probabilities)
-                .ok_or_else(|| eyre!("missing choice probabilities"))?;
+                .ok_or_else(|| anyhow!("missing choice probabilities"))?;
             validate_choice(&options, probabilities)
         })
         .await?
@@ -155,7 +152,7 @@ impl Decider {
                     request_ms = started.elapsed().as_millis(), success = response.is_ok());
                 scores.extend(response?);
             }
-            Ok::<_, color_eyre::Report>(scores)
+            Ok::<_, anyhow::Error>(scores)
         })
         .await?
     }
@@ -172,8 +169,8 @@ impl Decider {
         ids.into_iter()
             .map(|id| {
                 let p = response.answers.get(&id).and_then(|a| a.noul);
-                let p = p.ok_or_else(|| eyre!("decider returned no noul for {id}"))?;
-                let p = validate_probability(p).wrap_err_with(|| format!("decider answer for {id}"))?;
+                let p = p.ok_or_else(|| anyhow!("decider returned no noul for {id}"))?;
+                let p = validate_probability(p).with_context(|| format!("decider answer for {id}"))?;
                 Ok((id, p))
             })
             .collect()
@@ -183,7 +180,8 @@ impl Decider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::serve as serve_app;
+    use crate::sync::lock;
+    use crate::testing::serve as serve_app;
     use axum::{Json, Router, extract::State as AxState, http::HeaderMap, routing::post};
     use std::sync::{Arc, Mutex};
 
@@ -196,7 +194,7 @@ mod tests {
                 "/v1/systemone",
                 post(move |AxState(seen): AxState<Seen>, headers: HeaderMap, Json(body): Json<Value>| async move {
                     let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-                    seen.lock().unwrap().push((auth, body));
+                    lock(&seen).push((auth, body));
                     tokio::time::sleep(delay).await;
                     Json(json!({ "model": "m", "answers": { "q1": { "type": "noul", "noul": 0.75 } } }))
                 }),
@@ -216,7 +214,7 @@ mod tests {
         let d = Decider::new(reqwest::Client::new(), url, "t0k".into()).unwrap();
         let p = d.noul(&json!("s"), one(), Duration::from_secs(2)).await.unwrap();
         assert_eq!(p["q1"], 0.75);
-        let (auth, body) = seen.lock().unwrap()[0].clone();
+        let (auth, body) = lock(&seen)[0].clone();
         assert_eq!(auth, "Bearer t0k");
         assert_eq!(body["questions"]["q1"]["type"], "noul");
     }
@@ -231,7 +229,7 @@ mod tests {
                 let seen = recorded.clone();
                 async move {
                     let qs = body["questions"].as_object().unwrap();
-                    seen.lock().unwrap().push(qs.len());
+                    lock(&seen).push(qs.len());
                     // Model the backend's failure on oversized independent batches.
                     if qs.len() > 8 {
                         return (axum::http::StatusCode::PAYLOAD_TOO_LARGE, Json(json!({})));
@@ -250,7 +248,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.len(), 19);
-        assert_eq!(*seen.lock().unwrap(), vec![8, 8, 3]);
+        assert_eq!(*lock(&seen), vec![8, 8, 3]);
     }
 
     #[tokio::test]
@@ -320,7 +318,7 @@ mod tests {
             .noul(&json!({"message": "hello"}), one(), Duration::from_secs(2))
             .await
             .unwrap();
-        let body = &seen.lock().unwrap()[0].1;
+        let body = &lock(&seen)[0].1;
         assert_eq!(body["independent"], true);
         assert_eq!(body["state"]["message"], "hello");
         assert_eq!(body["questions"]["q1"]["criteria"], json!({"true": "yes", "false": "no"}));

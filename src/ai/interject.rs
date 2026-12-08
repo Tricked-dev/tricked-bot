@@ -2,7 +2,7 @@
 
 use std::{fmt::Write as _, sync::Arc, time::Duration};
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use twilight_http::{request::Request, response::marker::EmptyBody, routing::Route};
@@ -93,12 +93,12 @@ fn input(conversation: &[String], req: &AiRequest) -> String {
 
 /// Parses the outermost JSON object, tolerating code fences or prose around it.
 fn parse_response<T: DeserializeOwned>(text: &str) -> Result<T> {
-    let start = text.find('{').ok_or_else(|| eyre!("Response contains no JSON object"))?;
+    let start = text.find('{').ok_or_else(|| anyhow!("Response contains no JSON object"))?;
     let end = text
         .rfind('}')
         .filter(|end| *end >= start)
-        .ok_or_else(|| eyre!("Response contains no complete JSON object"))?;
-    serde_json::from_str(&text[start..=end]).map_err(|e| eyre!("Failed to parse response JSON: {e}"))
+        .ok_or_else(|| anyhow!("Response contains no complete JSON object"))?;
+    serde_json::from_str(&text[start..=end]).map_err(|e| anyhow!("Failed to parse response JSON: {e}"))
 }
 
 fn clip(text: &str, chars: usize) -> String {
@@ -196,7 +196,7 @@ fn request(bot: &Bot, system: &str, input: String, max_tokens: u32, effort: &str
 }
 
 async fn ask<T: DeserializeOwned>(bot: &Bot, request: &ChatRequest) -> Result<T> {
-    let ai = bot.ai.as_ref().ok_or_else(|| eyre!("OpenRouter API key not configured"))?;
+    let ai = bot.ai.as_ref().ok_or_else(|| anyhow!("OpenRouter API key not configured"))?;
     parse_response(&ai.complete(request, TIMEOUT).await?)
 }
 

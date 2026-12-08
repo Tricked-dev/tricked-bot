@@ -2,11 +2,8 @@
 
 use std::{sync::Arc, time::Duration};
 
+use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use color_eyre::{
-    Result,
-    eyre::{bail, eyre},
-};
 use rand::seq::SliceRandom;
 use reqwest::StatusCode;
 use twilight_model::id::{
@@ -14,7 +11,7 @@ use twilight_model::id::{
     marker::{ChannelMarker, MessageMarker},
 };
 
-use crate::{ai::media::image_extension, bot::Bot, ffmpeg, time::unix_now};
+use crate::{ai::media::image_extension, bot::Bot, services::ffmpeg, time::unix_now};
 
 const DAY: Duration = Duration::from_hours(24);
 /// Attachments in old messages expire, so a few candidates are tried before giving up.
@@ -65,8 +62,8 @@ async fn resolve_tenor_url(client: &reqwest::Client, url: &str) -> Result<String
         .find(OG_IMAGE)
         .map(|start| start + OG_IMAGE.len())
         .or_else(|| html.find("https://media.tenor.com"))
-        .ok_or_else(|| eyre!("no media URL in Tenor page {url}"))?;
-    let end = html[start..].find('"').ok_or_else(|| eyre!("unterminated media URL in Tenor page {url}"))?;
+        .ok_or_else(|| anyhow!("no media URL in Tenor page {url}"))?;
+    let end = html[start..].find('"').ok_or_else(|| anyhow!("unterminated media URL in Tenor page {url}"))?;
     Ok(html[start..start + end].to_owned())
 }
 

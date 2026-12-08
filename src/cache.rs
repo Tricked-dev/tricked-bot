@@ -1,5 +1,6 @@
 //! Twilight's in-memory cache, with messages that keep their poll.
 
+use crate::sync::lock;
 use std::{ops::Deref, sync::Mutex};
 
 use twilight_cache_inmemory::{CacheableMessage, CacheableModels, InMemoryCache, model};
@@ -42,13 +43,13 @@ pub struct CachedMessage {
 
 impl CachedMessage {
     pub fn poll(&self) -> Option<Poll> {
-        self.poll.as_ref().map(|poll| poll.lock().unwrap().clone())
+        self.poll.as_ref().map(|poll| lock(poll).clone())
     }
 
     /// Counts a vote added to, or removed from, `answer` on an open poll.
     pub fn vote(&self, answer: u8, added: bool) {
         let Some(poll) = &self.poll else { return };
-        let mut poll = poll.lock().unwrap();
+        let mut poll = lock(poll);
         let results =
             poll.results.get_or_insert_with(|| PollResults { answer_counts: Vec::new(), is_finalized: false });
         if results.is_finalized {
@@ -126,7 +127,7 @@ impl CacheableMessage for CachedMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bot::tests::message;
+    use crate::testing::message;
     use serde_json::json;
 
     #[test]

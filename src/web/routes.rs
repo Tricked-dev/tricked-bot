@@ -55,7 +55,7 @@ fn render(page: &impl Template) -> AppResult<Html<String>> {
 }
 
 async fn find_user(db: &Pool, id: u64) -> AppResult<User> {
-    db::user(db, id).await?.ok_or(AppError::NotFound("User"))
+    db::users::get(db, id).await?.ok_or(AppError::NotFound("User"))
 }
 
 fn memories_page(user_id: impl std::fmt::Display) -> Redirect {
@@ -77,7 +77,7 @@ pub struct MemoryForm {
 }
 
 pub async fn list_users(State(db): State<Pool>) -> AppResult<Html<String>> {
-    render(&UsersPage { users: db::users(&db).await? })
+    render(&UsersPage { users: db::users::all(&db).await? })
 }
 
 pub async fn view_user(State(db): State<Pool>, Path(id): Path<u64>) -> AppResult<Html<String>> {
@@ -100,12 +100,12 @@ pub async fn update_user(
         example_output: form.example_output,
         ..find_user(&db, id).await?
     };
-    db::update_profile(&db, &user).await?;
+    db::users::update_profile(&db, &user).await?;
     Ok(Redirect::to(&format!("/user/{id}")))
 }
 
 pub async fn list_memories(State(db): State<Pool>, Path(id): Path<u64>) -> AppResult<Html<String>> {
-    let (user, memories) = tokio::try_join!(find_user(&db, id), async { Ok(db::memories(&db, id).await?) })?;
+    let (user, memories) = tokio::try_join!(find_user(&db, id), async { Ok(db::memories::of_user(&db, id).await?) })?;
     render(&MemoriesPage { user, memories })
 }
 
@@ -118,12 +118,12 @@ pub async fn create_memory(
     Path(id): Path<u64>,
     Form(form): Form<MemoryForm>,
 ) -> AppResult<Redirect> {
-    db::create_memory(&db, id, &form.key, &form.content).await?;
+    db::memories::create(&db, id, &form.key, &form.content).await?;
     Ok(memories_page(id))
 }
 
 pub async fn edit_memory_form(State(db): State<Pool>, Path(id): Path<i64>) -> AppResult<Html<String>> {
-    let memory = db::memory(&db, id).await?.ok_or(AppError::NotFound("Memory"))?;
+    let memory = db::memories::get(&db, id).await?.ok_or(AppError::NotFound("Memory"))?;
     render(&EditMemoryPage { memory })
 }
 
@@ -132,12 +132,12 @@ pub async fn update_memory(
     Path(id): Path<i64>,
     Form(form): Form<MemoryForm>,
 ) -> AppResult<Redirect> {
-    let owner = db::update_memory(&db, id, &form.key, &form.content).await?;
+    let owner = db::memories::update(&db, id, &form.key, &form.content).await?;
     Ok(memories_page(owner.ok_or(AppError::NotFound("Memory"))?))
 }
 
 pub async fn delete_memory(State(db): State<Pool>, Path(id): Path<i64>) -> AppResult<Redirect> {
-    let owner = db::delete_memory(&db, id).await?;
+    let owner = db::memories::delete(&db, id).await?;
     Ok(memories_page(owner.ok_or(AppError::NotFound("Memory"))?))
 }
 
@@ -164,7 +164,7 @@ struct MemoryExport {
 }
 
 async fn user_exports(db: &Pool) -> AppResult<Vec<UserExport>> {
-    let (users, memories) = tokio::try_join!(db::users(db), db::all_memories(db))?;
+    let (users, memories) = tokio::try_join!(db::users::all(db), db::memories::all(db))?;
     let mut by_user: HashMap<i64, Vec<MemoryExport>> = HashMap::new();
     for Memory { user_id, key, content, .. } in memories {
         by_user.entry(user_id).or_default().push(MemoryExport { key, content });

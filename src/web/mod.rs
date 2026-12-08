@@ -10,7 +10,7 @@ use axum::{
 };
 use deadpool_postgres::Pool;
 
-pub async fn serve(db: Pool, port: u16) -> color_eyre::Result<()> {
+pub async fn serve(db: Pool, port: u16) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(routes::list_users))
         .route("/users", get(routes::list_users))
@@ -34,10 +34,10 @@ pub async fn serve(db: Pool, port: u16) -> color_eyre::Result<()> {
 #[derive(Debug)]
 enum AppError {
     NotFound(&'static str),
-    Internal(color_eyre::Report),
+    Internal(anyhow::Error),
 }
 
-impl<E: Into<color_eyre::Report>> From<E> for AppError {
+impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(error: E) -> Self {
         Self::Internal(error.into())
     }

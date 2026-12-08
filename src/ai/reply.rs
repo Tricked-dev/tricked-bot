@@ -1,5 +1,6 @@
 //! Running AI replies: one in-flight reply per author and channel, streamed into a Discord message.
 
+use crate::sync::lock;
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
     pin::pin,
@@ -10,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 use futures_util::{Stream, StreamExt};
 use tokio::task::AbortHandle;
 use twilight_http::Client as HttpClient;
@@ -84,22 +85,23 @@ impl InFlight {
 
 impl ReplyTasks {
     fn complete(&self, key: ReplyKey, generation: u64) {
-        let mut tasks = self.tasks.lock().unwrap();
-        if tasks.in_flight.get(&key).is_some_and(|entry| entry.generation == generation) {
-            let entry = tasks.in_flight.remove(&key).unwrap();
+        let mut tasks = lock(&self.tasks);
+        if tasks.in_flight.get(&key).is_some_and(|entry| entry.generation == generation)
+            && let Some(entry) = tasks.in_flight.remove(&key)
+        {
             tasks.finishing.insert(generation, (key, entry));
         }
     }
 
     fn finish(&self, key: ReplyKey, generation: u64) {
-        let mut tasks = self.tasks.lock().unwrap();
+        let mut tasks = lock(&self.tasks);
         let entry = if tasks.in_flight.get(&key).is_some_and(|entry| entry.generation == generation) {
             tasks.in_flight.remove(&key)
         } else {
             tasks.finishing.remove(&generation).map(|(_, entry)| entry)
         };
         if let Some(entry) = entry {
-            let ids = entry.posted.lock().unwrap().ids.clone();
+            let ids = lock(&entry.posted).ids.clone();
             if ids.len() > 1 {
                 tasks.completed.insert(entry.message_id, CompletedReply { channel: key.0, ids });
                 // Bound bookkeeping for completed GIFs, like Discord's finite message cache.
@@ -114,7 +116,7 @@ impl ReplyTasks {
 /// Aborts an unfinished reply and deletes whatever part of it was already posted, returning their IDs.
 fn cancel(bot: &Arc<Bot>, entry: &InFlight, channel: Id<ChannelMarker>) -> Vec<Id<MessageMarker>> {
     let posted = {
-        let mut state = entry.posted.lock().unwrap();
+        let mut state = lock(&entry.posted);
         state.cancelled = true;
         std::mem::take(&mut state.ids)
     };
@@ -139,7 +141,7 @@ pub fn cancel_answering(
     channel: Id<ChannelMarker>,
     deleted: &[Id<MessageMarker>],
 ) -> Vec<Id<MessageMarker>> {
-    let mut tasks = bot.replies.tasks.lock().unwrap();
+    let mut tasks = lock(&bot.replies.tasks);
     let mut posted = Vec::new();
     let mut keep = |&(entry_channel, _): &ReplyKey, entry: &InFlight| {
         if entry_channel != channel || !deleted.contains(&entry.message_id) {
@@ -152,8 +154,9 @@ pub fn cancel_answering(
     tasks.in_flight.retain(|key, entry| keep(key, entry));
     tasks.finishing.retain(|_, (key, entry)| keep(key, entry));
     for source in deleted {
-        if tasks.completed.get(source).is_some_and(|entry| entry.channel == channel) {
-            let ids = tasks.completed.remove(source).unwrap().ids;
+        if tasks.completed.get(source).is_some_and(|entry| entry.channel == channel)
+            && let Some(CompletedReply { ids, .. }) = tasks.completed.remove(source)
+        {
             delete_posts(bot, channel, &ids);
             posted.extend(ids);
         }
@@ -169,7 +172,7 @@ pub fn cancel_answering(
 /// chronological, which makes "newer" a plain ID comparison.
 pub fn submit(bot: &Arc<Bot>, req: &AiRequest, start_new: bool) -> bool {
     let key = (req.channel_id, req.user_id);
-    let mut tasks = bot.replies.tasks.lock().unwrap();
+    let mut tasks = lock(&bot.replies.tasks);
     let in_flight = &mut tasks.in_flight;
     // The gateway updates the cache in order, before dispatching concurrent handlers. Validate while holding the
     // reply lock so an edit/delete handler either prevents this start or cancels the newly registered task.
@@ -221,11 +224,11 @@ pub fn is_current(bot: &Bot, req: &AiRequest) -> bool {
 }
 
 async fn reply(bot: &Bot, req: &AiRequest, posted_slot: &Arc<PostedSlot>, generation: u64) -> Result<()> {
-    let ai = bot.ai.as_ref().ok_or_else(|| eyre!("OpenRouter API key not configured"))?;
+    let ai = bot.ai.as_ref().ok_or_else(|| anyhow!("OpenRouter API key not configured"))?;
     // Memory recall waits on the decider, so the profile lookup and image downloads run alongside it.
     let user = async {
-        db::ensure_user(&bot.db, req.user_id.get(), &req.user_name).await?;
-        db::user(&bot.db, req.user_id.get()).await
+        db::users::ensure(&bot.db, req.user_id.get(), &req.user_name).await?;
+        db::users::get(&bot.db, req.user_id.get()).await
     };
     let (memories, user, turn) = tokio::try_join!(
         timing::measure(req.message_id, "recall", recall::select(bot, req)),
@@ -294,24 +297,24 @@ async fn attach_voice(bot: &Bot, req: &AiRequest, text: &str, slot: &Arc<PostedS
         Ok(clip) => clip,
         Err(error) => {
             tracing::warn!(target: "voice", msg_id = %req.message_id, %error, "Voice synthesis failed");
-            if slot.lock().unwrap().ids.is_empty() {
+            if lock(slot).ids.is_empty() {
                 post(&bot.http, req.channel_id, req.reply_ref(), Some(output::discord_text(text)), slot).await;
             }
             return;
         }
     };
     let spoken = clip.text.clone();
-    let reply_to = req.reply_ref().filter(|_| slot.lock().unwrap().ids.is_empty());
+    let reply_to = req.reply_ref().filter(|_| lock(slot).ids.is_empty());
     if let Some(id) = post_inner(&bot.http, req.channel_id, reply_to, None, Some(clip), slot).await {
         bot.voice.remember(id.get(), spoken.clone());
         if let Err(error) =
-            db::save_spoken_text(&bot.db, id.get(), req.channel_id.get(), &spoken, &bot.config.openrouter_tts_model)
+            db::voice::save_spoken(&bot.db, id.get(), req.channel_id.get(), &spoken, &bot.config.openrouter_tts_model)
                 .await
         {
             tracing::warn!(target: "voice", msg_id = %id, %error, "Saving generated speech text failed");
         }
     } else {
-        let empty = slot.lock().unwrap().ids.is_empty();
+        let empty = lock(slot).ids.is_empty();
         if empty {
             post(&bot.http, req.channel_id, req.reply_ref(), Some(output::discord_text(text)), slot).await;
         }
@@ -435,7 +438,7 @@ async fn post_inner(
 ) -> Option<Id<MessageMarker>> {
     let (http, slot) = (Arc::clone(http), Arc::clone(slot));
     tokio::spawn(async move {
-        if slot.lock().unwrap().cancelled {
+        if lock(&slot).cancelled {
             return None;
         }
         let response = if let Some(clip) = &voice {
@@ -461,7 +464,7 @@ async fn post_inner(
             .inspect_err(|error| tracing::warn!("AI posted message decode failed: {error}"))
             .ok()?;
         let cancelled = {
-            let mut state = slot.lock().unwrap();
+            let mut state = lock(&slot);
             if state.cancelled {
                 true
             } else {
@@ -486,7 +489,7 @@ async fn post_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bot::tests::{message, test_bot};
+    use crate::testing::{message, test_bot};
     use axum::{Json, Router, extract::State, http::Method, http::StatusCode, routing::any};
     use futures_util::stream;
     use serde_json::{Value, json};
@@ -528,14 +531,9 @@ mod tests {
                 (StatusCode::OK, Json(serde_json::to_value(message(42, 3, "bot", "hi")).unwrap()))
             }
         }));
-        let address = crate::test_util::serve(app).await;
+        let address = crate::testing::serve(app).await;
         let mut bot = test_bot();
-        bot.http = HttpClient::builder()
-            .token("test-token".into())
-            .proxy(address.to_string(), true)
-            .ratelimiter(None)
-            .build()
-            .into();
+        bot.http = crate::testing::discord_at(address);
         let bot = Arc::new(bot);
         let posted = Arc::default();
         let (task_bot, task_posted) = (Arc::clone(&bot), Arc::clone(&posted));
@@ -574,10 +572,8 @@ mod tests {
                 Json(serde_json::to_value(message(40 + seen.len() as u64, 3, "bot", &content)).unwrap())
             }
         }));
-        let address = crate::test_util::serve(app).await;
-        let http = Arc::new(
-            HttpClient::builder().token("test-token".into()).proxy(address.to_string(), true).ratelimiter(None).build(),
-        );
+        let address = crate::testing::serve(app).await;
+        let http = crate::testing::discord_at(address);
         let slot = Arc::default();
         post(&http, Id::new(1), Some(Id::new(10)), Some("skill issue".into()), &slot).await.unwrap();
         post_gif(&http, Id::new(1), Some(Id::new(10)), true, "https://example.com/reaction.gif".into(), &slot)
@@ -591,18 +587,18 @@ mod tests {
             requests[1].get("message_reference").is_none(),
             "the accompanying GIF must not repeat the reply header"
         );
-        assert_eq!(slot.lock().unwrap().ids, [Id::new(41), Id::new(42)]);
+        assert_eq!(lock(&slot).ids, [Id::new(41), Id::new(42)]);
         drop(requests);
         let mut bot = test_bot();
         bot.http = Arc::clone(&http);
         let bot = Arc::new(bot);
         let key = (Id::new(1), Id::new(2));
         let entry = InFlight { posted: slot, ..in_flight(10, "hello", 0) };
-        bot.replies.tasks.lock().unwrap().in_flight.insert(key, entry);
+        lock(&bot.replies.tasks).in_flight.insert(key, entry);
         bot.replies.finish(key, 0);
         assert_eq!(cancel_answering(&bot, Id::new(9), &[Id::new(10)]), Vec::<Id<MessageMarker>>::new());
         assert_eq!(cancel_answering(&bot, Id::new(1), &[Id::new(10)]), [Id::new(41), Id::new(42)]);
-        assert!(bot.replies.tasks.lock().unwrap().completed.is_empty());
+        assert!(lock(&bot.replies.tasks).completed.is_empty());
         post_gif(&http, Id::new(1), Some(Id::new(20)), false, "https://example.com/solo.gif".into(), &Arc::default())
             .await
             .unwrap();
@@ -621,10 +617,8 @@ mod tests {
             assert!(!body.contains("message_reference"));
             Json(serde_json::to_value(message(42, 3, "bot", "")).unwrap())
         }));
-        let address = crate::test_util::serve(app).await;
-        let http = Arc::new(
-            HttpClient::builder().token("test-token".into()).proxy(address.to_string(), true).ratelimiter(None).build(),
-        );
+        let address = crate::testing::serve(app).await;
+        let http = crate::testing::discord_at(address);
         let slot = Arc::default();
         let clip = voice::VoiceClip {
             bytes: b"OggS-fixture".to_vec(),
@@ -633,7 +627,7 @@ mod tests {
             text: "hello".into(),
         };
         assert_eq!(post_inner(&http, Id::new(1), None, None, Some(clip), &slot).await, Some(Id::new(42)));
-        assert_eq!(slot.lock().unwrap().ids, [Id::new(42)]);
+        assert_eq!(lock(&slot).ids, [Id::new(42)]);
     }
 
     type Seen = Arc<tokio::sync::Mutex<Vec<String>>>;
@@ -662,14 +656,8 @@ mod tests {
     async fn run_stream(deltas: Vec<Result<String>>) -> (Option<Streamed>, Vec<String>) {
         let seen = Seen::default();
         let app = Router::new().fallback(any(mock_discord)).with_state(Arc::clone(&seen));
-        let address = crate::test_util::serve(app).await;
-        let http = Arc::new(
-            HttpClient::builder()
-                .token("test-token".to_owned())
-                .proxy(address.to_string(), true)
-                .ratelimiter(None)
-                .build(),
-        );
+        let address = crate::testing::serve(app).await;
+        let http = crate::testing::discord_at(address);
         let result =
             stream_to_discord(&http, stream::iter(deltas), Id::new(1), Id::new(2), Some(Id::new(2)), &Arc::default())
                 .await;
@@ -700,16 +688,16 @@ mod tests {
         let key = (Id::new(1), Id::new(2));
         let entry = InFlight { generation: 9, ..in_flight(10, "old", 0) };
         let slot = Arc::clone(&entry.posted);
-        bot.replies.tasks.lock().unwrap().in_flight.insert(key, entry);
+        lock(&bot.replies.tasks).in_flight.insert(key, entry);
         bot.replies.complete(key, 9);
-        assert!(bot.replies.tasks.lock().unwrap().in_flight.is_empty());
+        assert!(lock(&bot.replies.tasks).in_flight.is_empty());
         let newer = message(20, 2, "alice", "new");
         bot.cache.update(&Event::MessageCreate(Box::new(MessageCreate(newer.clone()))));
         assert!(submit(&bot, &bot.snapshot(&newer), true), "completed text must allow an independent reply");
         cancel_answering(&bot, Id::new(1), &[Id::new(10)]);
-        assert!(slot.lock().unwrap().cancelled, "source deletion cancels the old GIF/fallback work");
+        assert!(lock(&slot).cancelled, "source deletion cancels the old GIF/fallback work");
         bot.replies.finish(key, 9);
-        assert_eq!(bot.replies.tasks.lock().unwrap().in_flight[&key].message_id, Id::new(20));
+        assert_eq!(lock(&bot.replies.tasks).in_flight[&key].message_id, Id::new(20));
         cancel_answering(&bot, Id::new(1), &[Id::new(20)]);
     }
 
@@ -755,7 +743,7 @@ mod tests {
     #[tokio::test]
     async fn stream_error_replaces_the_reply_and_reports_no_reply() {
         let mut stream = deltas(&["Hi "]);
-        stream.push(Err(eyre!("overloaded")));
+        stream.push(Err(anyhow!("overloaded")));
         let (result, requests) = run_stream(stream).await;
         assert!(result.is_none());
         assert_eq!(requests, ["hi ", "AI Error: overloaded"]);

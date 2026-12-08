@@ -25,8 +25,8 @@
         };
         inherit (pkgs) lib;
 
-        # Release toolchain comes straight from rust-toolchain.toml (stable),
-        # using the *default* profile only. We deliberately do NOT pull in
+        # Release toolchain comes straight from rust-toolchain.toml (a pinned nightly),
+        # with only the components it lists. We deliberately do NOT pull in
         # rust-src / rustc-dev / llvm-tools-preview here: the rust-src extension
         # makes rustc bake toolchain store paths into panic-location strings,
         # which Nix's reference scanner then treats as runtime references and
@@ -101,18 +101,16 @@
           program = lib.getExe tricked-bot;
         };
 
-        # Dev shell keeps the full toolchain (rust-src for rust-analyzer, etc.)
-        # plus nightly tooling. None of this ends up in the release closure.
-        rustDevToolchain = pkgs.rust-bin.beta.latest.default.override {
+        # The dev shell adds rust-src and rust-analyzer to the pinned nightly. None of it ends up in the release
+        # closure.
+        rustDevToolchain = rustToolchain.override {
           extensions = [
+            "clippy"
+            "rustfmt"
             "rust-src"
             "rust-analyzer"
-            "clippy"
-            "rustc-dev"
-            "llvm-tools-preview"
           ];
         };
-        rustNightlyToolchain = pkgs.rust-bin.nightly.latest.default;
       in
       {
         packages = {
@@ -136,8 +134,6 @@
               clang
               mold
               rustDevToolchain
-              rustNightlyToolchain
-              cargo-udeps
               ffmpeg
               libqalculate
               nixfmt-rfc-style

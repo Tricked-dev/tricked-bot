@@ -1,5 +1,6 @@
 //! Extracts lasting facts about an author from their message into per-user memories.
 
+use crate::sync::lock;
 use std::{
     collections::HashMap,
     fmt::Write as _,
@@ -7,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::json;
 use twilight_model::id::{Id, marker::MessageMarker};
@@ -54,12 +55,12 @@ fn memory_input(author: &str, req: &AiRequest, existing: &str) -> String {
 
 /// Parses the outermost JSON object, tolerating code fences or prose around it.
 fn parse_response(text: &str) -> Result<MemoryCreationResponse> {
-    let start = text.find('{').ok_or_else(|| eyre!("Memory response contains no JSON object"))?;
+    let start = text.find('{').ok_or_else(|| anyhow!("Memory response contains no JSON object"))?;
     let end = text
         .rfind('}')
         .filter(|end| *end >= start)
-        .ok_or_else(|| eyre!("Memory response contains no complete JSON object"))?;
-    serde_json::from_str(&text[start..=end]).map_err(|e| eyre!("Failed to parse memory JSON: {e}"))
+        .ok_or_else(|| anyhow!("Memory response contains no complete JSON object"))?;
+    serde_json::from_str(&text[start..=end]).map_err(|e| anyhow!("Failed to parse memory JSON: {e}"))
 }
 
 /// Each author retains its high-water mark for the process lifetime. Keeping it with the write lock prevents a
@@ -81,7 +82,7 @@ pub struct AuthorLocks(Mutex<HashMap<u64, Arc<tokio::sync::Mutex<AuthorWriteStat
 
 impl AuthorLocks {
     pub fn get(&self, author: u64) -> Arc<tokio::sync::Mutex<AuthorWriteState>> {
-        Arc::clone(self.0.lock().unwrap().entry(author).or_default())
+        Arc::clone(lock(&self.0).entry(author).or_default())
     }
 }
 
@@ -102,11 +103,11 @@ pub async fn write_for_author(bot: Arc<Bot>, req: AiRequest) {
 }
 
 async fn write(bot: &Bot, req: &AiRequest) -> Result<usize> {
-    let ai = bot.ai.as_ref().ok_or_else(|| eyre!("OpenRouter API key not configured"))?;
+    let ai = bot.ai.as_ref().ok_or_else(|| anyhow!("OpenRouter API key not configured"))?;
     let author = req.user_id.get();
-    db::ensure_user(&bot.db, author, &req.user_name).await?;
-    let (user, memories) = tokio::try_join!(db::user(&bot.db, author), db::memories(&bot.db, author))?;
-    let user = user.ok_or_else(|| eyre!("author disappeared"))?;
+    db::users::ensure(&bot.db, author, &req.user_name).await?;
+    let (user, memories) = tokio::try_join!(db::users::get(&bot.db, author), db::memories::of_user(&bot.db, author))?;
+    let user = user.ok_or_else(|| anyhow!("author disappeared"))?;
     let existing: Vec<_> = memories.into_iter().map(|m| json!({"key": m.key, "content": m.content})).collect();
     let input = memory_input(&user.name, req, &serde_json::Value::from(existing).to_string());
     let request = ChatRequest {
@@ -132,7 +133,7 @@ async fn write(bot: &Bot, req: &AiRequest) -> Result<usize> {
             "Ignoring memories for another author"
         );
     }
-    db::upsert_memories(&bot.db, author, &own).await?;
+    db::memories::upsert(&bot.db, author, &own).await?;
     Ok(own.len())
 }
 

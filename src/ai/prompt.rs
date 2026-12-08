@@ -6,7 +6,7 @@
 
 use std::{borrow::Cow, collections::HashMap, fmt::Write as _};
 
-use color_eyre::Result;
+use anyhow::Result;
 use twilight_model::{
     id::{
         Id,
@@ -344,8 +344,8 @@ pub fn build_request(
             push_exchange(&mut messages, "someone", input, output.to_owned());
         }
     }
-    if cache {
-        messages.last_mut().expect("examples").cache_breakpoint();
+    if cache && let Some(last) = messages.last_mut() {
+        last.cache_breakpoint();
     }
     // Only the speaker's own profile is used. Pulling profiles for everyone in the transcript conflates speakers.
     if let Some(user) = user.filter(|user| !user.example_input.is_empty() && !user.example_output.is_empty()) {
@@ -353,8 +353,11 @@ pub fn build_request(
         for (input, output) in example_pairs(&user.example_input, &user.example_output) {
             push_exchange(&mut messages, &req.user_name, input, fill_placeholders(output, &req.user_name));
         }
-        if cache && messages.len() > before {
-            messages.last_mut().expect("examples").cache_breakpoint();
+        if cache
+            && messages.len() > before
+            && let Some(last) = messages.last_mut()
+        {
+            last.cache_breakpoint();
         }
     }
 
@@ -407,8 +410,9 @@ pub fn build_request(
     background.relationship = budget::fitting_prefix(&relationship, &mut spare);
     let relevant = memory_lines.iter().take_while(|line| budget::spend(&mut spare, line_cost(line))).count();
     background.memories = &memory_lines[..relevant];
-    let turn = &mut request.messages.last_mut().expect("final turn").content;
-    replace_context(turn, skeleton_len, &background.render());
+    if let Some(turn) = request.messages.last_mut() {
+        replace_context(&mut turn.content, skeleton_len, &background.render());
+    }
 
     let budget = budget::check(&request, config.openrouter_max_request_tokens)?;
     tracing::info!(target: "ai_usage", msg_id = %req.message_id, model,
