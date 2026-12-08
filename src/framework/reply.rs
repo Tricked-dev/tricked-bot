@@ -1,11 +1,11 @@
 //! What a command answers with.
 
 use twilight_model::{
-    channel::message::MessageFlags,
+    channel::message::{AllowedMentions, MessageFlags},
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
 };
 
-/// A message answering a command, seen by everyone unless it is private.
+/// A message answering a command, seen by everyone unless it is private. It never pings anyone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     /// The text of the message.
@@ -35,6 +35,7 @@ impl Reply {
             data: Some(InteractionResponseData {
                 content: Some(self.content),
                 flags: self.private.then_some(MessageFlags::EPHEMERAL),
+                allowed_mentions: Some(AllowedMentions::default()),
                 ..InteractionResponseData::default()
             }),
         }
@@ -50,5 +51,17 @@ impl From<String> for Reply {
 impl From<&str> for Reply {
     fn from(content: &str) -> Self {
         Self::new(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_never_ping() {
+        let response = Reply::new("@everyone").into_response();
+        let mentions = response.data.unwrap().allowed_mentions.unwrap();
+        assert!(mentions.parse.is_empty() && mentions.users.is_empty() && mentions.roles.is_empty());
     }
 }

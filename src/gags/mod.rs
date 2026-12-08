@@ -92,10 +92,14 @@ pub async fn handle(
 }
 
 /// Some XP for every message, and some extra for every attachment, at the server's XP rate. Returns the new level on
-/// a level-up.
+/// a level-up. With no XP to give, the author is only recorded, so nobody levels up for nothing.
 async fn award_xp(bot: &Bot, msg: &Message, settings: &Settings) -> Result<Option<i32>> {
     let xp = random_range(5..20) + (0..msg.attachments.len()).map(|_| random_range(2..7)).sum::<i32>();
-    db::users::award_xp(&bot.db, msg.author.id.get(), &msg.author.name, settings.scale_xp(xp), false).await
+    let (author, name) = (msg.author.id.get(), &msg.author.name);
+    match settings.scale_xp(xp) {
+        0 => db::users::ensure(&bot.db, author, name).await.map(|()| None),
+        xp => db::users::award_xp(&bot.db, author, name, xp, false).await,
+    }
 }
 
 /// The words of `content` in a random order.

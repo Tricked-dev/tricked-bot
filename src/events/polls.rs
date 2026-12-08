@@ -18,7 +18,12 @@ pub fn vote(bot: &Bot, message: Id<MessageMarker>, answer: u8, added: bool) {
 
 /// Reacts to Discord's announcement that a poll ended.
 pub async fn ended(bot: &Arc<Bot>, msg: &Message) -> Result<()> {
-    if bot.ai.is_none() || bot.channel_limit.hit(msg.channel_id.get()).is_some() {
+    let settings = bot.settings.get(msg.guild_id);
+    if bot.ai.is_none() || !settings.ai_allowed(msg.channel_id) {
+        return Ok(());
+    }
+    let limit = settings.channel_limit;
+    if bot.channel_limit.hit_within(msg.channel_id.get(), limit.window(), limit.count).is_some() {
         return Ok(());
     }
     let req = ai::voice::prepare(bot, msg).await?;

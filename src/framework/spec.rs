@@ -78,7 +78,14 @@ impl OptionSpec {
     }
 
     fn discord(&self) -> CommandOption {
-        let number = |value: Option<f64>| value.map(CommandOptionValue::Number);
+        // Integer options take integer bounds; the limits are small whole numbers, so the cast is exact.
+        #[expect(clippy::cast_possible_truncation, reason = "integer limits are whole numbers well within i64")]
+        let number = |value: Option<f64>| {
+            value.map(|value| match self.kind {
+                CommandOptionType::Integer => CommandOptionValue::Integer(value as i64),
+                _ => CommandOptionValue::Number(value),
+            })
+        };
         CommandOption {
             autocomplete: None,
             channel_types: None,
@@ -179,6 +186,8 @@ mod tests {
         let names: Vec<_> = command.options.iter().map(|option| option.name.as_str()).collect();
         assert_eq!(names, ["amount", "who"]);
         assert_eq!(command.options[0].min_value, Some(CommandOptionValue::Number(1.0)));
+        let count = OptionSpec::of::<i64>("count", "How many").limits(Limits::range(1.0, 5.0)).discord();
+        assert_eq!(count.max_value, Some(CommandOptionValue::Integer(5)), "integer options take integer bounds");
         assert_eq!(command.options[1].kind, CommandOptionType::User);
         assert_eq!(command.options[1].required, Some(false));
         assert_eq!(command.default_member_permissions, Some(Permissions::MANAGE_GUILD));

@@ -51,8 +51,8 @@ pub struct Bot {
     pub decider: Option<Decider>,
     /// Optional faster decider used only to rank memory names.
     pub recall_decider: Option<Decider>,
-    /// Messages per member, held to the server's `user-limit`.
-    pub user_limit: RateLimit,
+    /// Messages per member of each server, held to that server's `user-limit`.
+    pub user_limit: RateLimit<(u64, u64)>,
     /// Messages per channel, held to the server's `channel-limit`.
     pub channel_limit: RateLimit,
     pub dm_limit: RateLimit,

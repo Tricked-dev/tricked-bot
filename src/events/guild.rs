@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
-use twilight_model::channel::Message;
+use twilight_model::{channel::Message, id::Id};
 
 use crate::{
     ai,
@@ -54,7 +54,8 @@ async fn within_limits(bot: &Bot, msg: &Message, settings: &Settings) -> bool {
         return false;
     }
     // A message that waited competes for the next window like any other, so a queued burst can't all slip through.
-    while let Some(wait) = bot.user_limit.hit_within(msg.author.id.get(), user.window(), user.count) {
+    let member = (msg.guild_id.map_or(0, Id::get), msg.author.id.get());
+    while let Some(wait) = bot.user_limit.hit_within(member, user.window(), user.count) {
         tracing::info!(user = %msg.author.id, "User limit reached, {} seconds remaining", wait.as_secs());
         if wait > MAX_RATE_LIMIT_WAIT {
             return false;

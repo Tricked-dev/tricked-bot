@@ -15,7 +15,7 @@ command! {
         /// The setting to show or change; leave out to list them all
         setting: Option<Setting>,
         /// The new value, or `default`; leave out to show the setting
-        value: Option<String> where Limits::length(1, 1000),
+        value: Option<String> where Limits::length(1, 1500),
     }
 }
 
