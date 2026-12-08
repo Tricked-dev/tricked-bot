@@ -16,6 +16,8 @@ pub trait Param: Sized {
     const KIND: CommandOptionType;
     /// Whether the option must be given.
     const REQUIRED: bool = true;
+    /// The only values a text option may take, offered by Discord as a list. Empty for any value.
+    const CHOICES: &'static [&'static str] = &[];
 
     /// The value, from what the user gave for the option named `name`: `None` when it was left out.
     ///
@@ -29,6 +31,7 @@ pub trait Param: Sized {
 impl<T: Param> Param for Option<T> {
     const KIND: CommandOptionType = T::KIND;
     const REQUIRED: bool = false;
+    const CHOICES: &'static [&'static str] = T::CHOICES;
 
     fn read(value: Option<&CommandOptionValue>, name: &'static str) -> Result<Self, ParamError> {
         value.map(|value| T::read(Some(value), name)).transpose()
@@ -101,6 +104,9 @@ fn check(spec: &OptionSpec, value: &CommandOptionValue) -> Result<(), ParamError
         }
     }
     if let CommandOptionValue::String(text) = value {
+        if !spec.choices.is_empty() && !spec.choices.contains(&text.as_str()) {
+            return Err(ParamError::Choice(spec.name));
+        }
         let length = text.chars().count();
         if let Some(min) = limits.min_length.filter(|min| length < usize::from(*min)) {
             return Err(ParamError::TooShort(spec.name, min));
@@ -145,5 +151,16 @@ mod tests {
         assert_eq!(options.take::<String>(&s), Err(ParamError::TooShort("s", 4)));
         let s = OptionSpec::of::<String>("s", "").limits(Limits::length(1, 3));
         assert_eq!(options.take::<String>(&s).as_deref(), Ok("héé"), "characters, not bytes");
+    }
+
+    #[test]
+    fn text_with_choices_must_be_one_of_them() {
+        let given = [given("s", CommandOptionValue::String("blue".into()))];
+        let options = Options::new(&given);
+        let mut s = OptionSpec::of::<String>("s", "");
+        s.choices = &["red", "blue"];
+        assert_eq!(options.take::<String>(&s).as_deref(), Ok("blue"));
+        s.choices = &["red"];
+        assert_eq!(options.take::<String>(&s), Err(ParamError::Choice("s")));
     }
 }

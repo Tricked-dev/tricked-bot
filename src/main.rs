@@ -18,6 +18,7 @@ mod levels;
 mod limits;
 mod quiz;
 mod services;
+mod settings;
 mod sync;
 #[cfg(test)]
 mod testing;
@@ -31,7 +32,7 @@ use clap::Parser as _;
 use twilight_http::Client as HttpClient;
 use twilight_model::channel::message::AllowedMentions;
 
-use tricked_bot::{command, framework};
+use tricked_bot::{choice, command, framework};
 
 use crate::{bot::Bot, config::Config};
 
@@ -55,7 +56,9 @@ async fn main() -> Result<()> {
     tracing::info!(user = %user.name, "Logged in");
 
     let gateway = gateway::config(&config)?;
-    let bot = Arc::new(Bot::new(config, http, user.id, application.id, pool)?);
+    let bot = Bot::new(config, http, user.id, application.id, pool)?;
+    bot.settings.load(&bot.db).await?;
+    let bot = Arc::new(bot);
     let shards = gateway::shards(&bot, gateway).await?;
     commands::register(&bot).await?;
     spawn_workers(&bot);

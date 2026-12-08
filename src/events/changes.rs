@@ -15,6 +15,9 @@ use crate::{ai, bot::Bot};
 
 /// Editing the text of a message that is still being answered restarts the reply. Finished replies stay as they are.
 pub async fn edited(bot: &Arc<Bot>, msg: &Message) -> Result<()> {
+    if msg.guild_id.is_some() && !bot.settings.get(msg.guild_id).ai_allowed(msg.channel_id) {
+        return Ok(());
+    }
     let req = ai::voice::prepare(bot, msg).await?;
     ai::reply::submit(bot, &req, false);
     Ok(())

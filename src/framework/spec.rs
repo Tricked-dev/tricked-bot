@@ -1,9 +1,13 @@
 //! What Discord is told of a command and its options, fixed at compile time.
 
-use twilight_model::application::command::{
-    Command as DiscordCommand, CommandOption, CommandOptionType, CommandOptionValue, CommandType,
+use twilight_model::{
+    application::command::{
+        Command as DiscordCommand, CommandOption, CommandOptionChoice, CommandOptionChoiceValue, CommandOptionType,
+        CommandOptionValue, CommandType,
+    },
+    guild::Permissions,
+    id::Id,
 };
-use twilight_model::id::Id;
 
 use super::Param;
 
@@ -56,13 +60,15 @@ pub struct OptionSpec {
     pub required: bool,
     /// What its value is held to.
     pub limits: Limits,
+    /// The only values text may take; empty for any.
+    pub choices: &'static [&'static str],
 }
 
 impl OptionSpec {
     /// The option a `T` is read from, named `name`.
     #[must_use]
     pub const fn of<T: Param>(name: &'static str, description: &'static str) -> Self {
-        Self { kind: T::KIND, name, description, required: T::REQUIRED, limits: Limits::NONE }
+        Self { kind: T::KIND, name, description, required: T::REQUIRED, limits: Limits::NONE, choices: T::CHOICES }
     }
 
     /// The same, held to `limits`.
@@ -76,7 +82,16 @@ impl OptionSpec {
         CommandOption {
             autocomplete: None,
             channel_types: None,
-            choices: None,
+            choices: (!self.choices.is_empty()).then(|| {
+                self.choices
+                    .iter()
+                    .map(|choice| CommandOptionChoice {
+                        name: (*choice).to_owned(),
+                        name_localizations: None,
+                        value: CommandOptionChoiceValue::String((*choice).to_owned()),
+                    })
+                    .collect()
+            }),
             description: self.description.to_owned(),
             description_localizations: None,
             kind: self.kind,
@@ -101,6 +116,8 @@ pub struct CommandSpec {
     pub description: &'static str,
     /// Its options, in the order of the command's fields.
     pub options: &'static [OptionSpec],
+    /// What a member needs to see and use it. Discord hides it from others, and it is checked again when used.
+    pub permissions: Option<Permissions>,
 }
 
 impl CommandSpec {
@@ -119,7 +136,7 @@ impl CommandSpec {
         DiscordCommand {
             application_id: None,
             contexts: None,
-            default_member_permissions: None,
+            default_member_permissions: self.permissions,
             dm_permission: None,
             description: self.description.to_owned(),
             description_localizations: None,
@@ -156,6 +173,7 @@ mod tests {
                 OptionSpec::of::<Option<Id<UserMarker>>>("who", "Someone"),
                 OptionSpec::of::<f64>("amount", "How much").limits(Limits::range(1.0, 10.0)),
             ],
+            permissions: Some(Permissions::MANAGE_GUILD),
         };
         let command = SPEC.discord();
         let names: Vec<_> = command.options.iter().map(|option| option.name.as_str()).collect();
@@ -163,5 +181,15 @@ mod tests {
         assert_eq!(command.options[0].min_value, Some(CommandOptionValue::Number(1.0)));
         assert_eq!(command.options[1].kind, CommandOptionType::User);
         assert_eq!(command.options[1].required, Some(false));
+        assert_eq!(command.default_member_permissions, Some(Permissions::MANAGE_GUILD));
+    }
+
+    #[test]
+    fn choices_are_offered_to_discord() {
+        let mut option = OptionSpec::of::<String>("colour", "A colour");
+        assert_eq!(option.discord().choices, None);
+        option.choices = &["red"];
+        let choices = option.discord().choices.unwrap();
+        assert_eq!(choices[0].value, CommandOptionChoiceValue::String("red".into()));
     }
 }

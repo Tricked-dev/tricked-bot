@@ -18,6 +18,9 @@ pub enum ParamError {
     /// Text shorter than the option allows.
     #[error("`{0}` has at least {1} characters.")]
     TooShort(&'static str, u16),
+    /// Text that is not one of the option's choices.
+    #[error("`{0}` must be one of the offered choices.")]
+    Choice(&'static str),
     /// Text longer than the option allows.
     #[error("`{0}` has at most {1} characters.")]
     TooLong(&'static str, u16),
@@ -35,6 +38,9 @@ pub enum CommandError {
     /// The interaction has no user.
     #[error("This command needs a user.")]
     NoAuthor,
+    /// The user lacks the permissions the command requires.
+    #[error("You don't have permission to use this command here.")]
+    Forbidden,
     /// The command itself failed.
     #[error("Something went wrong: {0}")]
     Failed(#[from] anyhow::Error),

@@ -30,7 +30,12 @@ impl<S: Sync> Entry<S> {
 }
 
 fn run<'a, S: Sync, C: Command<S> + 'static>(cx: Ctx<'a, S>, options: Options<'a>) -> Running<'a> {
-    Box::pin(async move { C::parse(&options)?.run(cx).await })
+    Box::pin(async move {
+        if C::SPEC.permissions.is_some_and(|required| !cx.allows(required)) {
+            return Err(CommandError::Forbidden);
+        }
+        C::parse(&options)?.run(cx).await
+    })
 }
 
 /// Why a command cannot be registered as written: what Discord would refuse.
@@ -45,8 +50,8 @@ pub enum SpecError {
     /// A description that is not 1 to 100 characters.
     #[error("`{0}` needs a description of 1 to 100 characters")]
     Description(String),
-    /// More than 25 options.
-    #[error("`{0}` has more than 25 options")]
+    /// More than 25 options, or more than 25 choices for one.
+    #[error("`{0}` has more than 25 options or choices")]
     TooManyOptions(String),
 }
 
@@ -89,6 +94,7 @@ impl<S: Sync> Registry<S> {
             author: interaction.author_id(),
             channel: interaction.channel.as_ref().map(|channel| channel.id),
             guild: interaction.guild_id,
+            permissions: interaction.member.as_ref().and_then(|member| member.permissions),
         };
         let reply = match self.run(&data.name, cx, Options::new(&data.options)).await {
             Ok(reply) => reply,
@@ -102,7 +108,13 @@ impl<S: Sync> Registry<S> {
         Some(reply.into_response())
     }
 
-    async fn run(&self, name: &str, cx: Ctx<'_, S>, options: Options<'_>) -> Result<Reply, CommandError> {
+    /// Runs the command named `name` with `options`.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError`] for an unknown command, options that cannot be read, a user without the command's
+    /// permissions, or a command that failed.
+    pub async fn run(&self, name: &str, cx: Ctx<'_, S>, options: Options<'_>) -> Result<Reply, CommandError> {
         let at = self
             .entries
             .binary_search_by_key(&name, |entry| entry.spec.name)
@@ -137,6 +149,12 @@ fn validate(spec: &CommandSpec) -> Result<(), SpecError> {
         }
         if !names.insert(option.name) {
             return Err(SpecError::Duplicate(path()));
+        }
+        if option.choices.len() > 25 {
+            return Err(SpecError::TooManyOptions(path()));
+        }
+        if !option.choices.iter().all(|choice| description_ok(choice)) {
+            return Err(SpecError::Description(path()));
         }
     }
     Ok(())
@@ -187,12 +205,36 @@ mod tests {
         }
     }
 
+    crate::choice! {
+        /// Which way to count
+        enum Direction {
+            /// Upwards
+            Up = "up",
+            Down = "down",
+        }
+    }
+
+    crate::command! {
+        /// Reset the counter
+        struct Reset as "reset" requires MANAGE_GUILD | BAN_MEMBERS {
+            /// Which way the next count goes
+            direction: Option<Direction>,
+        }
+    }
+
+    impl Command<Counter> for Reset {
+        async fn run(self, cx: Ctx<'_, Counter>) -> Result<Reply, CommandError> {
+            cx.state.0.store(0, std::sync::atomic::Ordering::Relaxed);
+            Ok(Reply::new(self.direction.map_or("reset", Direction::name)).private())
+        }
+    }
+
     fn registry() -> Registry<Counter> {
-        Registry::new(vec![Entry::of::<Fail>(), Entry::of::<Add>()]).unwrap()
+        Registry::new(vec![Entry::of::<Fail>(), Entry::of::<Add>(), Entry::of::<Reset>()]).unwrap()
     }
 
     fn cx(state: &Counter) -> Ctx<'_, Counter> {
-        Ctx { state, author: Some(Id::new(7)), channel: None, guild: None }
+        Ctx { state, author: Some(Id::new(7)), channel: None, guild: None, permissions: None }
     }
 
     fn option(name: &str, value: CommandOptionValue) -> CommandDataOption {
@@ -208,7 +250,34 @@ mod tests {
         assert_eq!(Add::SPEC.options[0].description, "How much to add");
         assert_eq!(Fail::SPEC.options.len(), 0);
         let commands: Vec<_> = registry().commands().into_iter().map(|command| command.name).collect();
-        assert_eq!(commands, ["add", "fail"]);
+        assert_eq!(commands, ["add", "fail", "reset"]);
+        assert_eq!(Reset::SPEC.options[0].choices, ["up", "down"]);
+        assert_eq!(Direction::ALL, [Direction::Up, Direction::Down]);
+    }
+
+    #[tokio::test]
+    async fn commands_that_require_permissions_are_refused_to_others() {
+        use twilight_model::guild::Permissions;
+
+        let registry = registry();
+        let state = Counter::default();
+        let required = Permissions::MANAGE_GUILD | Permissions::BAN_MEMBERS;
+        assert_eq!(Reset::SPEC.permissions, Some(required));
+        let given = [option("direction", CommandOptionValue::String("down".into()))];
+        for permissions in [None, Some(Permissions::MANAGE_GUILD), Some(Permissions::SEND_MESSAGES)] {
+            let cx = Ctx { permissions, ..cx(&state) };
+            let error = registry.run("reset", cx, Options::new(&given)).await.unwrap_err();
+            std::assert_matches!(error, CommandError::Forbidden);
+        }
+        for permissions in [required | Permissions::SEND_MESSAGES, Permissions::ADMINISTRATOR] {
+            let cx = Ctx { permissions: Some(permissions), ..cx(&state) };
+            let reply = registry.run("reset", cx, Options::new(&given)).await.unwrap();
+            assert_eq!(reply, Reply::new("down").private());
+        }
+        let cx = Ctx { permissions: Some(required), ..cx(&state) };
+        let wrong = [option("direction", CommandOptionValue::String("sideways".into()))];
+        let error = registry.run("reset", cx, Options::new(&wrong)).await.unwrap_err();
+        std::assert_matches!(error, CommandError::Param(ParamError::Choice("direction")));
     }
 
     #[tokio::test]
@@ -233,8 +302,9 @@ mod tests {
 
     #[test]
     fn commands_discord_would_refuse_are_refused_at_startup() {
-        const BAD_NAME: CommandSpec = CommandSpec { name: "Add", description: "x", options: &[] };
-        const NO_DESCRIPTION: CommandSpec = CommandSpec { name: "add", description: "", options: &[] };
+        const BAD_NAME: CommandSpec = CommandSpec { name: "Add", description: "x", options: &[], permissions: None };
+        const NO_DESCRIPTION: CommandSpec =
+            CommandSpec { name: "add", description: "", options: &[], permissions: None };
         assert_eq!(validate(&BAD_NAME), Err(SpecError::Name("Add".into())));
         assert_eq!(validate(&NO_DESCRIPTION), Err(SpecError::Description("add".into())));
         let twice = Registry::<Counter>::new(vec![Entry::of::<Add>(), Entry::of::<Add>()]);

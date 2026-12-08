@@ -30,17 +30,22 @@ impl RateLimit {
 
     /// Records a hit for `key`. Returns how long until the key may be used again when it's over the limit.
     pub fn hit(&self, key: u64) -> Option<Duration> {
+        self.hit_within(key, self.window, self.limit)
+    }
+
+    /// The same, held to `limit` hits per `window` instead, for limits a server can change.
+    pub fn hit_within(&self, key: u64, window: Duration, limit: u32) -> Option<Duration> {
         let now = Instant::now();
         let mut windows = lock(&self.windows);
         if windows.len() > PRUNE_AT {
-            windows.retain(|_, (start, _)| now - *start < self.window);
+            windows.retain(|_, (start, _)| now - *start < window);
         }
         let (start, hits) = windows.entry(key).or_insert((now, 0));
-        if now - *start >= self.window {
+        if now - *start >= window {
             (*start, *hits) = (now, 0);
         }
-        *hits += 1;
-        (*hits > self.limit).then(|| self.window.saturating_sub(now - *start))
+        *hits = hits.saturating_add(1);
+        (*hits > limit).then(|| window.saturating_sub(now - *start))
     }
 }
 
@@ -60,5 +65,9 @@ mod tests {
         let expired = RateLimit::new(Duration::ZERO, 1);
         assert!(expired.hit(1).is_none());
         assert!(expired.hit(1).is_none(), "a new window starts once the old one ends");
+
+        let changed = RateLimit::new(Duration::from_mins(1), 2);
+        assert!(changed.hit_within(1, Duration::from_mins(1), 1).is_none());
+        assert!(changed.hit_within(1, Duration::from_mins(1), 1).is_some(), "the given limit wins");
     }
 }

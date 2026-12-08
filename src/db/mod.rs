@@ -3,6 +3,7 @@
 pub mod memories;
 pub mod predictions;
 pub mod quiz;
+pub mod settings;
 pub mod users;
 pub mod voice;
 
@@ -14,7 +15,7 @@ pub use predictions::Prediction;
 pub use users::User;
 
 /// Every migration is idempotent and re-applied on startup, in order. There never was a 003.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("../../migrations/001_init.sql"),
     include_str!("../../migrations/002_improve_types.sql"),
     include_str!("../../migrations/004_memory_archive.sql"),
@@ -23,6 +24,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("../../migrations/007_predictions.sql"),
     include_str!("../../migrations/008_prediction_delivery.sql"),
     include_str!("../../migrations/009_voice_transcripts.sql"),
+    include_str!("../../migrations/010_guild_settings_and_leaderboard.sql"),
 ];
 
 /// Most connections the pool opens.

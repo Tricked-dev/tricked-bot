@@ -11,8 +11,11 @@ A simple discord bot made for my [discord](https://discord.gg/mY8zTARu4g)
 * Incoming recorded voice messages are transcribed once and saved; the Trickster can add a separate spoken punchline
   or send a voice-only reply when delivery fits the moment
 * Unprompted Community Notes on confidently wrong claims, and rulings or polls when an argument drags on
-* XP and levels, plus surprise math and colour quizzes
-* Slash commands: `/level`, `/qalc`, `/translate` and currency conversion (`/usd`, `/euro`, `/yen`, `/pln`, `/cad`)
+* XP and levels with a paged `/leaderboard`, plus surprise math and colour quizzes
+* Slash commands: `/level`, `/leaderboard`, `/config`, `/qalc`, `/translate` and currency conversion (`/usd`,
+  `/euro`, `/yen`, `/pln`, `/cad`)
+* `/config` for server managers: rate limits, each gag, quizzes, AI replies and where they may happen, and the XP
+  rate, changed at runtime and stored per server
 * Responders, `t!ratewaifu`, a rotating channel topic and a daily profile picture
 * A small web UI for editing users and memories (`WEB_PORT`)
 
@@ -110,6 +113,7 @@ TEST_DATABASE_URL=postgres://… cargo test -- --ignored db::   # storage tests;
 | `src/quiz/` | Math and colour quizzes |
 | `src/ai/`, `src/decider/` | The Trickster and the decision model behind it |
 | `src/db/` | One module of queries per table |
+| `src/settings.rs` | Per-server `/config` settings and their cache |
 | `src/services/` | qalc, exchange rates, ffmpeg, the daily profile picture |
 | `src/web/` | The memory manager |
 
@@ -134,6 +138,10 @@ impl Command<Bot> for Level {
 
 Add its `Entry::of::<Level>()` to `commands::registry()`. The registry checks every command against Discord's
 naming and length rules at startup, and anything that fails is answered privately.
+
+`requires MANAGE_GUILD` after the name limits a command to members with those permissions: Discord hides it from
+everyone else and the registry refuses it to them. `choice!` declares an enum whose variants are a text option's
+choices, as `/config` does for its settings.
 
 ## License
 

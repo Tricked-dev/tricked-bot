@@ -13,7 +13,11 @@ use crate::{bot::Bot, config::Config};
 /// client's ratelimiter task.
 pub fn test_bot() -> Bot {
     let manager = deadpool_postgres::Manager::new(tokio_postgres::Config::new(), tokio_postgres::NoTls);
-    let pool = Pool::builder(manager).build().unwrap();
+    bot_with(Pool::builder(manager).build().unwrap())
+}
+
+/// The same, storing in `pool`.
+pub fn bot_with(pool: Pool) -> Bot {
     Bot::new(Config::default(), HttpClient::builder().ratelimiter(None).build(), Id::new(3), Id::new(3), pool).unwrap()
 }
 

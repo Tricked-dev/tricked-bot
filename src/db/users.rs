@@ -27,8 +27,13 @@ pub struct User {
 impl User {
     /// The stored name, or a placeholder for users whose name was never recorded.
     pub fn display_name(&self) -> String {
-        if self.name.is_empty() { format!("User {}", self.id) } else { self.name.clone() }
+        display_name(self.id, &self.name)
     }
+}
+
+/// `name`, or a placeholder naming user `id` when it was never recorded.
+fn display_name(id: i64, name: &str) -> String {
+    if name.is_empty() { format!("User {id}") } else { name.to_owned() }
 }
 
 impl From<&Row> for User {
@@ -100,6 +105,57 @@ pub async fn rank(pool: &Pool, level: i32) -> Result<i64> {
     Ok(row.get(0))
 }
 
+/// A user's place on the leaderboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ranked {
+    /// One-based position: by level, then XP, then who was first seen.
+    pub rank: i64,
+    pub id: i64,
+    pub name: String,
+    pub level: i32,
+    pub xp: i32,
+}
+
+impl Ranked {
+    /// The stored name, or a placeholder for users whose name was never recorded.
+    pub fn display_name(&self) -> String {
+        display_name(self.id, &self.name)
+    }
+}
+
+/// `per_page` users of the leaderboard after the first `offset`, and `caller`'s place, in one query that walks the
+/// `user_leaderboard` index. The caller's place is `None` when they have no XP yet.
+pub async fn leaderboard(
+    pool: &Pool,
+    offset: i64,
+    per_page: i64,
+    caller: u64,
+) -> Result<(Vec<Ranked>, Option<Ranked>)> {
+    let client = pool.get().await?;
+    let statement = client
+        .prepare_cached(
+            r#"SELECT true, $1 + row_number() OVER (ORDER BY level DESC, xp DESC, id), id, name, level, xp
+               FROM (SELECT id, name, level, xp FROM "user" ORDER BY level DESC, xp DESC, id LIMIT $2 OFFSET $1) AS page
+               UNION ALL
+               SELECT false,
+                   (SELECT count(*) + 1 FROM "user" AS ahead
+                    WHERE (ahead.level, ahead.xp) > (me.level, me.xp)
+                       OR (ahead.level = me.level AND ahead.xp = me.xp AND ahead.id < me.id)),
+                   id, name, level, xp
+               FROM "user" AS me WHERE id = $3"#,
+        )
+        .await?;
+    let rows = client.query(&statement, &[&offset, &per_page, &sql_id(caller)]).await?;
+    let mut page = Vec::with_capacity(rows.len());
+    let mut own = None;
+    for row in &rows {
+        let ranked = Ranked { rank: row.get(1), id: row.get(2), name: row.get(3), level: row.get(4), xp: row.get(5) };
+        if row.get(0) { page.push(ranked) } else { own = Some(ranked) }
+    }
+    page.sort_unstable_by_key(|ranked| ranked.rank);
+    Ok((page, own))
+}
+
 /// Saves the user's name and profile.
 pub async fn update_profile(pool: &Pool, user: &User) -> Result<()> {
     pool.get()
@@ -113,9 +169,39 @@ pub async fn update_profile(pool: &Pool, user: &User) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::db::tests::{drop_schema, scratch_pool};
+
+    /// Adds user `id` at `level` with `xp`.
+    pub async fn add(pool: &Pool, id: i64, name: &str, level: i32, xp: i32) {
+        pool.get()
+            .await
+            .unwrap()
+            .execute(r#"INSERT INTO "user" (id, name, level, xp) VALUES ($1, $2, $3, $4)"#, &[&id, &name, &level, &xp])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+    async fn the_leaderboard_orders_by_level_then_xp_and_finds_the_caller() {
+        let (pool, schema) = scratch_pool().await;
+        for (id, level, xp) in [(1, 2, 5), (2, 3, 0), (3, 2, 9), (4, 2, 9), (5, 0, 1)] {
+            add(&pool, id, &format!("u{id}"), level, xp).await;
+        }
+        let (page, own) = leaderboard(&pool, 0, 2, 5).await.unwrap();
+        let ids: Vec<_> = page.iter().map(|ranked| (ranked.rank, ranked.id)).collect();
+        assert_eq!(ids, [(1, 2), (2, 3)]);
+        assert_eq!(own.map(|own| own.rank), Some(5));
+        let (page, own) = leaderboard(&pool, 2, 2, 4).await.unwrap();
+        let ids: Vec<_> = page.iter().map(|ranked| (ranked.rank, ranked.id)).collect();
+        assert_eq!(ids, [(3, 4), (4, 1)], "ties go to the user seen first");
+        assert_eq!(own.map(|own| own.rank), Some(3), "the caller's rank agrees with the page");
+        let (page, own) = leaderboard(&pool, 10, 2, 99).await.unwrap();
+        assert!(page.is_empty() && own.is_none());
+        drop_schema(&pool, &schema).await;
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]

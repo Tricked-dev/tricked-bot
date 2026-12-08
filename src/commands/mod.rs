@@ -1,6 +1,8 @@
 //! The bot's slash commands, registered in the configured guild.
 
+mod config;
 mod currency;
+mod leaderboard;
 mod level;
 mod qalc;
 mod translate;
@@ -15,7 +17,13 @@ use crate::{
 
 /// Every slash command.
 pub fn registry() -> Result<Registry<Bot>> {
-    let mut entries = vec![Entry::of::<level::Level>(), Entry::of::<qalc::Qalc>(), Entry::of::<translate::Translate>()];
+    let mut entries = vec![
+        Entry::of::<config::Config>(),
+        Entry::of::<leaderboard::Leaderboard>(),
+        Entry::of::<level::Level>(),
+        Entry::of::<qalc::Qalc>(),
+        Entry::of::<translate::Translate>(),
+    ];
     entries.extend(currency::entries());
     Ok(Registry::new(entries)?)
 }
@@ -41,6 +49,6 @@ mod tests {
     #[test]
     fn every_command_is_valid_for_discord() {
         let names: Vec<_> = super::registry().unwrap().commands().into_iter().map(|command| command.name).collect();
-        assert_eq!(names, ["cad", "euro", "level", "pln", "qalc", "translate", "usd", "yen"]);
+        assert_eq!(names, ["cad", "config", "euro", "leaderboard", "level", "pln", "qalc", "translate", "usd", "yen"]);
     }
 }

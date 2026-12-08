@@ -26,6 +26,7 @@ use crate::{
     limits::{BOT_LIMIT, RateLimit},
     quiz::PendingQuiz,
     services::currency::CurrencyRates,
+    settings::Store,
 };
 
 /// Shared, mostly immutable bot context. Mutable parts sit behind short-lived locks that are never held across an
@@ -40,6 +41,8 @@ pub struct Bot {
     pub db: Pool,
     /// The slash commands.
     pub commands: Registry<Self>,
+    /// Each server's `/config` settings.
+    pub settings: Store,
     /// General-purpose HTTP client with a shared connection pool.
     pub web: reqwest::Client,
     /// Client for untrusted media URLs: no redirects and a short timeout.
@@ -48,7 +51,9 @@ pub struct Bot {
     pub decider: Option<Decider>,
     /// Optional faster decider used only to rank memory names.
     pub recall_decider: Option<Decider>,
+    /// Messages per member, held to the server's `user-limit`.
     pub user_limit: RateLimit,
+    /// Messages per channel, held to the server's `channel-limit`.
     pub channel_limit: RateLimit,
     pub dm_limit: RateLimit,
     pub allowed_bot_limit: RateLimit,
@@ -95,6 +100,7 @@ impl Bot {
                 .build(),
             db,
             commands: commands::registry()?,
+            settings: Store::default(),
             web,
             media,
             decider,
