@@ -55,44 +55,49 @@ fn allowed_url(raw: &str) -> bool {
 
 /// Snapshot only metadata here; downloads and decoding happen in the reply task. Returns at most [`MAX_IMAGES`].
 pub fn sources(message: &Message) -> Vec<MediaSource> {
-    let mut sources = Vec::new();
     let mut seen = HashSet::new();
-    let mut add = |url: &str, gif_video: bool| {
-        if sources.len() < MAX_IMAGES && allowed_url(url) && seen.insert(url.to_owned()) {
-            sources.push(MediaSource { url: url.to_owned(), gif_video });
-        }
-    };
-    for message in std::iter::once(message).chain(message.referenced_message.as_deref()) {
-        for attachment in &message.attachments {
-            if attachment.content_type.as_deref().is_some_and(|mime| mime.starts_with("image/"))
-                || extension_of(&attachment.filename).is_some()
-            {
-                add(&attachment.url, false);
+    candidates(message)
+        .filter(|(url, _)| allowed_url(url) && seen.insert(*url))
+        .take(MAX_IMAGES)
+        .map(|(url, gif_video)| MediaSource { url: url.to_owned(), gif_video })
+        .collect()
+}
+
+/// Every media URL of the message and the one it replies to, in order, with whether it is an animation's MP4.
+fn candidates(message: &Message) -> impl Iterator<Item = (&str, bool)> {
+    gen move {
+        for message in std::iter::once(message).chain(message.referenced_message.as_deref()) {
+            for attachment in &message.attachments {
+                if attachment.content_type.as_deref().is_some_and(|mime| mime.starts_with("image/"))
+                    || extension_of(&attachment.filename).is_some()
+                {
+                    yield (attachment.url.as_str(), false);
+                }
             }
-        }
-        for word in message.content.split_whitespace() {
-            let raw = word.trim_matches(['<', '>', '(', ')']);
-            if image_extension(raw).is_some() {
-                add(raw, false);
+            for word in message.content.split_whitespace() {
+                let raw = word.trim_matches(['<', '>', '(', ')']);
+                if image_extension(raw).is_some() {
+                    yield (raw, false);
+                }
             }
-        }
-        for embed in &message.embeds {
-            // Discord's GIF picker can represent an animation as an MP4 preview.
-            if embed.kind == "gifv"
-                && let Some(video) = &embed.video
-                && let Some(url) = video.proxy_url.as_deref().or(video.url.as_deref()).filter(|url| allowed_url(url))
-            {
-                add(url, true);
-                continue;
-            }
-            if let Some(image) = &embed.image {
-                add(image.proxy_url.as_deref().unwrap_or(&image.url), false);
-            } else if let Some(thumbnail) = &embed.thumbnail {
-                add(thumbnail.proxy_url.as_deref().unwrap_or(&thumbnail.url), false);
+            for embed in &message.embeds {
+                // Discord's GIF picker can represent an animation as an MP4 preview.
+                if embed.kind == "gifv"
+                    && let Some(video) = &embed.video
+                    && let Some(url) =
+                        video.proxy_url.as_deref().or(video.url.as_deref()).filter(|url| allowed_url(url))
+                {
+                    yield (url, true);
+                    continue;
+                }
+                if let Some(image) = &embed.image {
+                    yield (image.proxy_url.as_deref().unwrap_or(&image.url), false);
+                } else if let Some(thumbnail) = &embed.thumbnail {
+                    yield (thumbnail.proxy_url.as_deref().unwrap_or(&thumbnail.url), false);
+                }
             }
         }
     }
-    sources
 }
 
 fn format(bytes: &[u8], gif_video: bool) -> Result<&'static str> {

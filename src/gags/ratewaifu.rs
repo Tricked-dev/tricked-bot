@@ -46,7 +46,7 @@ pub fn parse_command(content: &str) -> Option<&str> {
 
 /// Produces a deterministic, random-looking integer from 0 through 10.
 fn score(candidate: &str) -> u8 {
-    let normalized = candidate.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let normalized = candidate.split_whitespace().intersperse(" ").collect::<String>().to_lowercase();
 
     // FNV-1a is deliberately used instead of a runtime-seeded hasher so the
     // same candidate gets the same score across messages and bot restarts.

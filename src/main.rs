@@ -1,5 +1,9 @@
 //! Tricked-bot: a Discord bot with an AI regular, levels, quizzes and a handful of gags.
 
+#![feature(deref_patterns)]
+#![feature(gen_blocks)]
+#![feature(iter_intersperse)]
+
 mod ai;
 mod bot;
 mod cache;

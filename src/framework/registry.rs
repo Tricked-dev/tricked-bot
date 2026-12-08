@@ -223,12 +223,12 @@ mod tests {
 
         let too_many = [option("amount", CommandOptionValue::Integer(6))];
         let error = registry.run("add", cx(&state), Options::new(&too_many)).await.unwrap_err();
-        assert!(matches!(error, CommandError::Param(ParamError::TooLarge("amount", _))));
+        std::assert_matches!(error, CommandError::Param(ParamError::TooLarge("amount", _)));
         assert_eq!(error.to_string(), "`amount` is at most 5.");
         let error = registry.run("fail", cx(&state), Options::new(&[])).await.unwrap_err();
         assert_eq!(error.to_string(), "Something went wrong: broken");
         let error = registry.run("nope", cx(&state), Options::new(&[])).await.unwrap_err();
-        assert!(matches!(error, CommandError::Unknown(_)));
+        std::assert_matches!(error, CommandError::Unknown(_));
     }
 
     #[test]

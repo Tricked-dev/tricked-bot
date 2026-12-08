@@ -63,19 +63,22 @@ async fn fetch(client: &reqwest::Client) -> Result<CurrencyRates> {
 
 /// Keeps the bot's rates fresh. The API itself only updates daily.
 pub fn spawn_refresh(bot: Arc<Bot>) {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_hours(6));
-        loop {
-            interval.tick().await;
-            match fetch(&bot.web).await {
-                Ok(rates) => {
-                    tracing::info!("Loaded {} currency exchange rates", rates.0.len());
-                    *write(&bot.currency) = rates;
-                }
-                Err(error) => tracing::warn!("Failed to fetch currency rates: {error}"),
+    tokio::spawn(refresh_forever(bot));
+}
+
+/// Fetches the rates every six hours.
+async fn refresh_forever(bot: Arc<Bot>) -> ! {
+    let mut interval = tokio::time::interval(Duration::from_hours(6));
+    loop {
+        interval.tick().await;
+        match fetch(&bot.web).await {
+            Ok(rates) => {
+                tracing::info!("Loaded {} currency exchange rates", rates.0.len());
+                *write(&bot.currency) = rates;
             }
+            Err(error) => tracing::warn!("Failed to fetch currency rates: {error}"),
         }
-    });
+    }
 }
 
 #[cfg(test)]

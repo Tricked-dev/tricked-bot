@@ -91,8 +91,8 @@ async fn transcript(bot: &Arc<Bot>, message: &Message) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(100), async {
         loop {
             match db::voice::get(&bot.db, message.id.get()).await? {
-                Some(db::voice::Transcript { status, text }) if status == "ready" => return Ok(text),
-                Some(db::voice::Transcript { status, .. }) if status == "failed" => {
+                Some(db::voice::Transcript { status: "ready", text }) => return Ok(text),
+                Some(db::voice::Transcript { status: "failed", .. }) => {
                     bail!("previous transcription failed; clip is not rebilled")
                 }
                 Some(_) => tokio::time::sleep(Duration::from_millis(100)).await,

@@ -66,25 +66,28 @@ pub async fn clean_user(db: &Pool, decider: &Decider, locks: &AuthorLocks, autho
 /// One periodic worker covers existing overflow, model writes, and manual web additions.
 pub fn spawn(bot: Arc<Bot>) {
     let Some(decider) = bot.decider.clone() else { return };
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            let authors = match db::memories::users_over_limit(&bot.db, LIMIT).await {
-                Ok(authors) => authors,
-                Err(error) => {
-                    tracing::warn!(target: "decider", kind = "memory_cleanup", %error, "Cleanup scan failed");
-                    continue;
-                }
-            };
-            for author in authors {
-                if let Err(error) = clean_user(&bot.db, &decider, &bot.memory_locks, author).await {
-                    tracing::warn!(target: "decider", kind = "memory_cleanup", user = author, %error, "Cleanup deferred until next sweep");
-                }
+    tokio::spawn(sweep_forever(bot, decider));
+}
+
+/// Archives overflowing memories every minute.
+async fn sweep_forever(bot: Arc<Bot>, decider: Decider) -> ! {
+    let mut interval = tokio::time::interval(Duration::from_mins(1));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let authors = match db::memories::users_over_limit(&bot.db, LIMIT).await {
+            Ok(authors) => authors,
+            Err(error) => {
+                tracing::warn!(target: "decider", kind = "memory_cleanup", %error, "Cleanup scan failed");
+                continue;
+            }
+        };
+        for author in authors {
+            if let Err(error) = clean_user(&bot.db, &decider, &bot.memory_locks, author).await {
+                tracing::warn!(target: "decider", kind = "memory_cleanup", user = author, %error, "Cleanup deferred until next sweep");
             }
         }
-    });
+    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,8 @@ use crate::{
 const SWEEP: Duration = Duration::from_secs(60);
 /// Follow-ups posted per sweep, so a backlog after downtime trickles out instead of flooding.
 const PER_SWEEP: i64 = 5;
+/// How long one follow-up may take, well below the ten-minute database lease.
+const FOLLOW_UP_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Remembers `prediction`, made in the reply to `req`, to check back on later.
 pub async fn store(bot: &Bot, req: &AiRequest, prediction: &output::Prediction) {
@@ -96,43 +98,45 @@ async fn follow_up(bot: &Bot, prediction: &Prediction) -> Result<()> {
 
 /// Checks for due predictions every [`SWEEP`] and follows up on them.
 pub fn spawn(bot: Arc<Bot>) {
-    if bot.ai.is_none() {
-        return;
+    if bot.ai.is_some() {
+        tokio::spawn(follow_up_forever(bot));
     }
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(SWEEP);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            // Claim just before attempting delivery so later entries do not lose their lease while waiting on
-            // earlier model requests. Each attempt is bounded below the ten-minute database lease.
-            for _ in 0..PER_SWEEP {
-                let due = match db::predictions::claim_due(&bot.db, 1).await {
-                    Ok(due) => due,
-                    Err(error) => {
-                        tracing::warn!(target: "predictions", "Loading due predictions failed: {error}");
-                        break;
-                    }
-                };
-                let Some(prediction) = due.first() else { break };
-                let result = match tokio::time::timeout(Duration::from_secs(300), follow_up(&bot, prediction)).await {
-                    Ok(result) => result,
-                    Err(error) => Err(error.into()),
-                };
-                if let Err(error) = db::predictions::finish(&bot.db, prediction, result.is_ok()).await {
-                    tracing::warn!(target: "predictions", id = prediction.id, %error, "Acknowledging prediction failed");
+}
+
+/// Follows up on due predictions every [`SWEEP`].
+async fn follow_up_forever(bot: Arc<Bot>) -> ! {
+    let mut interval = tokio::time::interval(SWEEP);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        // Claim just before attempting delivery so later entries do not lose their lease while waiting on
+        // earlier model requests. Each attempt is bounded below the ten-minute database lease.
+        for _ in 0..PER_SWEEP {
+            let due = match db::predictions::claim_due(&bot.db, 1).await {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!(target: "predictions", "Loading due predictions failed: {error}");
+                    break;
                 }
-                match result {
-                    Ok(()) => {
-                        tracing::info!(target: "predictions", user = prediction.user_id, claim = prediction.claim,
+            };
+            let Some(prediction) = due.first() else { break };
+            let result = tokio::time::timeout(FOLLOW_UP_TIMEOUT, follow_up(&bot, prediction))
+                .await
+                .map_err(anyhow::Error::from)
+                .flatten();
+            if let Err(error) = db::predictions::finish(&bot.db, prediction, result.is_ok()).await {
+                tracing::warn!(target: "predictions", id = prediction.id, %error, "Acknowledging prediction failed");
+            }
+            match result {
+                Ok(()) => {
+                    tracing::info!(target: "predictions", user = prediction.user_id, claim = prediction.claim,
                             "Followed up on prediction");
-                    }
-                    Err(error) => tracing::warn!(target: "predictions", user = prediction.user_id,
-                        "Prediction follow-up failed: {error}"),
                 }
+                Err(error) => tracing::warn!(target: "predictions", user = prediction.user_id,
+                        "Prediction follow-up failed: {error}"),
             }
         }
-    });
+    }
 }
 
 #[cfg(test)]

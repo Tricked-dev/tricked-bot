@@ -6,9 +6,12 @@ use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::seq::SliceRandom;
 use reqwest::StatusCode;
-use twilight_model::id::{
-    Id,
-    marker::{ChannelMarker, MessageMarker},
+use twilight_model::{
+    channel::Message,
+    id::{
+        Id,
+        marker::{ChannelMarker, MessageMarker},
+    },
 };
 
 use crate::{ai::media::image_extension, bot::Bot, services::ffmpeg, time::unix_now};
@@ -38,20 +41,21 @@ fn is_image_url(url: &str) -> bool {
 
 async fn channel_images(bot: &Bot, channel: Id<ChannelMarker>) -> Result<Vec<Image>> {
     let messages = bot.http.channel_messages(channel).limit(100).await?.models().await?;
-    let images = messages.iter().flat_map(|message| {
-        let attachments = message
-            .attachments
-            .iter()
-            .filter(|attachment| is_image_url(&attachment.url))
-            .map(|attachment| Image { url: attachment.url.clone(), attachment_of: Some(message.id) });
-        let link = message
-            .content
-            .split_whitespace()
-            .find(|word| is_image_url(word))
-            .map(|url| Image { url: url.to_owned(), attachment_of: None });
-        attachments.chain(link)
-    });
-    Ok(images.collect())
+    Ok(images(&messages).collect())
+}
+
+/// Every image attachment of `messages`, and the first image link in each one's text.
+fn images(messages: &[Message]) -> impl Iterator<Item = Image> {
+    gen move {
+        for message in messages {
+            for attachment in message.attachments.iter().filter(|attachment| is_image_url(&attachment.url)) {
+                yield Image { url: attachment.url.clone(), attachment_of: Some(message.id) };
+            }
+            if let Some(url) = message.content.split_whitespace().find(|word| is_image_url(word)) {
+                yield Image { url: url.to_owned(), attachment_of: None };
+            }
+        }
+    }
 }
 
 /// Tenor share pages link the actual GIF in their `og:image` meta tag.
@@ -127,27 +131,49 @@ pub fn spawn_daily(bot: Arc<Bot>) {
         tracing::info!("Profile picture channel not configured, skipping daily updates");
         return;
     };
-    tokio::spawn(async move {
-        if bot.config.pfp_on_startup
-            && let Err(error) = update(&bot, channel).await
-        {
-            tracing::error!("Failed to update profile picture on startup: {error:?}");
+    tokio::spawn(update_forever(bot, channel));
+}
+
+/// Updates the profile picture on startup when configured, then every midnight UTC.
+async fn update_forever(bot: Arc<Bot>, channel: Id<ChannelMarker>) -> ! {
+    if bot.config.pfp_on_startup
+        && let Err(error) = update(&bot, channel).await
+    {
+        tracing::error!("Failed to update profile picture on startup: {error:?}");
+    }
+    let since_midnight = unix_now().as_secs() % DAY.as_secs();
+    let first = tokio::time::Instant::now() + DAY - Duration::from_secs(since_midnight);
+    let mut interval = tokio::time::interval_at(first, DAY);
+    loop {
+        interval.tick().await;
+        if let Err(error) = update(&bot, channel).await {
+            tracing::error!("Failed to update profile picture: {error:?}");
         }
-        let since_midnight = unix_now().as_secs() % DAY.as_secs();
-        let first = tokio::time::Instant::now() + DAY - Duration::from_secs(since_midnight);
-        let mut interval = tokio::time::interval_at(first, DAY);
-        loop {
-            interval.tick().await;
-            if let Err(error) = update(&bot, channel).await {
-                tracing::error!("Failed to update profile picture: {error:?}");
-            }
-        }
-    });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_are_attachments_then_the_first_link_of_each_message() {
+        let mut first =
+            crate::testing::message(1, 2, "alice", "look https://example.com/a.png https://example.com/b.png");
+        first.attachments = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "9", "filename": "c.gif", "size": 1, "url": "https://cdn.discordapp.com/c.gif",
+                "proxy_url": "https://media.discordapp.net/c.gif"
+            }))
+            .unwrap(),
+        ];
+        let second = crate::testing::message(2, 2, "alice", "no images here");
+        let found: Vec<_> = images(&[first, second]).map(|image| (image.url, image.attachment_of)).collect();
+        assert_eq!(
+            found,
+            [("https://cdn.discordapp.com/c.gif".into(), Some(Id::new(1))), ("https://example.com/a.png".into(), None)]
+        );
+    }
 
     #[test]
     fn image_urls_are_cdn_tenor_or_image_extensions() {
