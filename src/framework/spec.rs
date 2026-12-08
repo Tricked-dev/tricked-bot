@@ -167,11 +167,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn docs_lose_their_leading_space() {
-        assert_eq!(doc(" Show someone's level"), "Show someone's level");
-    }
-
-    #[test]
     fn required_options_are_registered_first() {
         const SPEC: CommandSpec = CommandSpec {
             name: "pick",

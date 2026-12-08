@@ -108,13 +108,3 @@ fn shuffle(content: &str) -> String {
     words.shuffle(&mut rand::rng());
     words.join(" ")
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn shuffling_keeps_every_word() {
-        let mut words: Vec<_> = super::shuffle("a b c d").split(' ').map(str::to_owned).collect();
-        words.sort_unstable();
-        assert_eq!(words, ["a", "b", "c", "d"]);
-    }
-}

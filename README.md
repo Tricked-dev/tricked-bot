@@ -39,9 +39,7 @@ Native incoming voice messages are limited to 8 MiB and two minutes. A PostgreSQ
 before any speech API call, so duplicate events and restarts reuse saved results, even if the selected model changes.
 Failed or interrupted claims do not automatically retry and rebill; they remain available for manual review. Generated
 speech text is saved directly without STT. Outgoing speech is limited to 600 characters and 60 seconds. Clips use FFmpeg's
-single-threaded conversion; no local speech model is required. The opt-in `live_haiku_voice_choices` and
-`live_selected_speech_models_round_trip_native_audio` tests exercise the configured APIs on synthetic content without
-posting messages to Discord.
+single-threaded conversion; no local speech model is required.
 
 ```sh
 nix run                # or: docker compose up
@@ -99,10 +97,10 @@ scheduled, rather than that the follow-up worker is disabled.
 nix develop            # the pinned nightly with clippy, rustfmt and rust-analyzer, ffmpeg, qalc and PostgreSQL
 cargo clippy --all-targets
 cargo test
-TEST_DATABASE_URL=postgres://… cargo test -- --ignored db::   # storage tests; each makes and drops its own schema
+TEST_DATABASE_URL=postgres://… cargo test -- --ignored   # storage tests; each makes and drops its own schema
 ```
 
-`docs/FEATURES.md` lists everything the bot does. The code is laid out by what it handles:
+The code is laid out by what it handles:
 
 | Path | What it holds |
 | --- | --- |

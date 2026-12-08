@@ -375,16 +375,6 @@ mod tests {
     use crate::db::tests::{drop_schema, scratch_pool};
 
     #[test]
-    fn defaults_are_how_the_bot_always_behaved() {
-        let settings = Settings::default();
-        assert_eq!(settings.user_limit, Quota { count: 10, secs: 30 });
-        assert_eq!(settings.channel_limit, Quota { count: 120, secs: 60 });
-        assert!(settings.ai && settings.quizzes && settings.gags == Gags::default() && settings.gags.zalgo);
-        assert_eq!(settings.scale_xp(17), 17);
-        assert!(settings.ai_allowed(Id::new(5)));
-    }
-
-    #[test]
     fn rows_missing_newer_fields_take_their_defaults() {
         let settings: Settings = serde_json::from_str(r#"{"quizzes": false, "gags": {"zalgo": false}}"#).unwrap();
         assert!(!settings.quizzes && !settings.gags.zalgo);

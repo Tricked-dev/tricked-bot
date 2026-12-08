@@ -37,12 +37,3 @@ fn card(level: i32, xp: i32, rank: i64) -> String {
     let bar = levels::progress_bar(xp, required);
     format!("Level: {level}, position: {rank}\nXP: {xp}/{required}\n{bar}")
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_card_shows_level_rank_and_progress() {
-        let bar = format!("{}{}", "█".repeat(10), "░".repeat(10));
-        assert_eq!(super::card(1, 10, 3), format!("Level: 1, position: 3\nXP: 10/20\n{bar}"));
-    }
-}

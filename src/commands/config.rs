@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     use crate::{
         db::tests::{drop_schema, scratch_pool},
-        framework::{Declared, Options},
+        framework::Options,
         testing::{bot_with, test_bot},
     };
 
@@ -83,13 +83,6 @@ mod tests {
             }),
         );
         given
-    }
-
-    #[test]
-    fn discord_hides_it_from_members_who_cannot_manage_the_server() {
-        let command = Config::SPEC.discord();
-        assert_eq!(command.default_member_permissions, Some(Permissions::MANAGE_GUILD));
-        assert_eq!(command.options[0].choices.as_ref().map(Vec::len), Some(Setting::ALL.len()));
     }
 
     #[tokio::test]

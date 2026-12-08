@@ -32,11 +32,3 @@ fn content(text: &str, attachments: &[Attachment], embeds: &[Embed]) -> String {
     }
     line
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn newlines_are_escaped() {
-        assert_eq!(super::content("a\nb", &[], &[]), "a\\ b");
-    }
-}

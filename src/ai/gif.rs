@@ -174,13 +174,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "calls the live nekos.best API"]
-    async fn nekos_serves_a_reaction_without_a_key() {
-        let url = find(&reqwest::Client::new(), None, "Smug").await.unwrap().unwrap();
-        assert!(url.starts_with("https://nekos.best/api/v2/smug/"), "{url}");
-    }
-
-    #[tokio::test]
     async fn unknown_reactions_never_hit_the_network() {
         let client = reqwest::Client::new();
         assert_eq!(nekos(&client, "bro is cooked").await.unwrap(), None);

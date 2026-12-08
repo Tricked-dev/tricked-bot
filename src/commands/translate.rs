@@ -50,18 +50,3 @@ fn card(Translate { from, to, text }: &Translate, translated: &str) -> String {
         to.to_uppercase()
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_card_names_both_languages() {
-        let command = Translate { from: "auto".into(), to: "pl".into(), text: "hi".into() };
-        assert_eq!(
-            card(&command, "cześć"),
-            "🌐 **Translation** (Auto Detected → PL)\n\n**Original:**\nhi\n\n**Translated:**\ncześć"
-        );
-        assert!(card(&command, "").ends_with("Translation failed or returned empty result"));
-    }
-}

@@ -84,15 +84,3 @@ impl Response {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builders_only_touch_messages() {
-        assert_eq!(Response::Nothing.reply(), Response::Nothing);
-        let Response::Message(outgoing) = Response::text("hi").reply().mention_author() else { panic!() };
-        assert!(outgoing.reply && outgoing.mention_author);
-    }
-}

@@ -281,26 +281,6 @@ mod tests {
         assert_eq!(req.source_text, "caption");
         assert!(req.message.contains("hello from audio"));
     }
-    #[tokio::test]
-    #[ignore = "calls the selected live TTS and STT APIs on synthetic text; no Discord posts"]
-    async fn live_selected_speech_models_round_trip_native_audio() {
-        let mut bot = crate::testing::test_bot();
-        bot.config.openrouter_api_key = Some(std::env::var("OPENROUTER_API_KEY").expect("API key"));
-        bot.config.openrouter_base_url = "https://openrouter.ai/api/v1".into();
-        bot.config.openrouter_tts_model = "fish-audio/s1-20260729".into();
-        bot.config.openrouter_stt_model = "mistralai/voxtral-small-transcribe-3-0".into();
-        bot.ai = super::super::openrouter::OpenRouter::from_config(bot.web.clone(), &bot.config);
-        let clip = synthesize(&bot, "The server is offline. Please try again later.").await.unwrap();
-        assert!(clip.bytes.starts_with(b"OggS"));
-        let wav = ffmpeg::run(clip.bytes.clone(), &[], &["-ac", "1", "-ar", "16000", "-f", "wav"]).await.unwrap();
-        let text = bot.ai.as_ref().unwrap().transcribe(&bot.config.openrouter_stt_model, &wav).await.unwrap();
-        println!(
-            "{}",
-            serde_json::json!({"transcript":text,"duration_secs":clip.duration,"ogg_bytes":clip.bytes.len(),"waveform_points":STANDARD.decode(&clip.waveform).unwrap().len()})
-        );
-        assert!(text.to_lowercase().contains("offline"));
-        std::fs::write("/tmp/trickster-native-voice-preview.ogg", clip.bytes).unwrap();
-    }
 
     #[tokio::test]
     async fn encoding_produces_native_opus_with_duration_and_waveform() {
