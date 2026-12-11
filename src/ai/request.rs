@@ -5,7 +5,7 @@ use super::{
     content::{CONTEXT_MESSAGES, MESSAGE_CHARS, poll_result_text, poll_text, push_line, transcript_line},
     media, replyable,
 };
-use crate::bot::Bot;
+use crate::{bot::Bot, time::unix_now};
 use std::{collections::HashMap, fmt::Write as _};
 use twilight_model::{
     channel::{Message, message::Embed},
@@ -57,9 +57,7 @@ impl Bot {
     fn message_content(&self, id: Id<MessageMarker>, content: &str, embeds: &[Embed], poll: Option<&Poll>) -> String {
         let mut text = self.voice.content(id.get(), content);
         if let Some(poll) = poll {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
+            let now_ms = i64::try_from(unix_now().as_millis()).unwrap_or(i64::MAX);
             push_line(&mut text, &poll_text(poll, now_ms));
         }
         for embed in embeds {

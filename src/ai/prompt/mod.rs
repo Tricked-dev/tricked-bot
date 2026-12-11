@@ -4,7 +4,7 @@
 //! shared voice examples, the speaker's own examples, and last the turn being answered. Everything that changes per
 //! message (time, stats, memories, conversation) rides in that final turn's `<context>` block.
 
-mod ages;
+pub(crate) mod ages;
 mod text;
 
 pub use self::ages::short_age;
@@ -13,7 +13,7 @@ pub use self::text::defanged;
 use self::text::{SECTION_TAGS, defang, example_pairs, fill_placeholders, resolve_mentions, sanitize, wrap_message};
 use super::{
     AiRequest, budget, gif, media,
-    openrouter::{ChatRequest, Content, Message, Part, Role},
+    openrouter::{ChatRequest, Content, Message, Part, Role, is_claude},
 };
 use crate::{
     bot::Bot,
@@ -124,11 +124,6 @@ fn section(out: &mut String, tag: &str, lines: &[impl AsRef<str>]) {
     let _ = writeln!(out, "</{tag}>");
 }
 
-/// Whether `model` only caches at explicit `cache_control` breakpoints. Others cache any stable prefix on their own.
-fn explicit_caching(model: &str) -> bool {
-    model.starts_with("anthropic/")
-}
-
 /// The current message as user-turn text, with Discord mentions resolved to this conversation's names.
 pub fn text_turn(req: &AiRequest) -> String {
     wrap_message(&req.user_name, &resolve_mentions(&req.message, &req.mention_names()))
@@ -179,7 +174,8 @@ pub fn build_request(
     turn: Content,
     model: &str,
 ) -> Result<ChatRequest> {
-    let cache = explicit_caching(model);
+    // Claude only caches at explicit `cache_control` breakpoints. Others cache any stable prefix on their own.
+    let cache = is_claude(model);
     let mut messages = Vec::with_capacity(2 * VIBE.len() + 8);
     messages.push(Message::new(Role::System, system_prompt(config)));
     for (input, output) in VIBE {

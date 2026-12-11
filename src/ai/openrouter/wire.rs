@@ -1,6 +1,7 @@
 //! The JSON `OpenRouter` speaks: chat requests, completions and embeddings.
 
-use serde::{Deserialize, Serialize};
+use anyhow::{Result, anyhow};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +92,40 @@ pub struct ChatRequest {
     pub reasoning: Option<Value>,
 }
 
-/// `temperature` for `model`, or `None` for Claude models, which reject sampling parameters since Claude Haiku 5.5.
-pub fn temperature(model: &str, temperature: f32) -> Option<f32> {
-    (!model.starts_with("anthropic/")).then_some(temperature)
+impl ChatRequest {
+    /// A request to `model` with a system prompt and one user turn.
+    pub fn new(model: &str, system: impl Into<String>, user: impl Into<String>, max_tokens: u32) -> Self {
+        let messages = vec![Message::new(Role::System, system), Message::new(Role::User, user)];
+        Self { model: model.to_owned(), messages, max_tokens, ..Self::default() }
+    }
+
+    /// Samples at `temperature`, except on Claude models, which reject sampling parameters since Claude Haiku 5.5.
+    #[must_use]
+    pub fn with_temperature(mut self, temperature: f32) -> Self {
+        self.temperature = (!is_claude(&self.model)).then_some(temperature);
+        self
+    }
+
+    #[must_use]
+    pub fn with_reasoning(mut self, reasoning: Value) -> Self {
+        self.reasoning = Some(reasoning);
+        self
+    }
+}
+
+/// Whether `model` is one of Anthropic's Claude models.
+pub fn is_claude(model: &str) -> bool {
+    model.starts_with("anthropic/")
+}
+
+/// Parses the outermost JSON object of a model's text, tolerating code fences or prose around it.
+pub fn parse_json<T: DeserializeOwned>(text: &str) -> Result<T> {
+    let start = text.find('{').ok_or_else(|| anyhow!("Response contains no JSON object"))?;
+    let end = text
+        .rfind('}')
+        .filter(|end| *end >= start)
+        .ok_or_else(|| anyhow!("Response contains no complete JSON object"))?;
+    serde_json::from_str(&text[start..=end]).map_err(|e| anyhow!("Failed to parse response JSON: {e}"))
 }
 
 /// Turns thinking off for short, simple completions, where it would only eat the output budget.

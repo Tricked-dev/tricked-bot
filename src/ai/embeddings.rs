@@ -45,27 +45,17 @@ async fn embed_pending(db: &Pool, ai: &OpenRouter, model: &str) -> Result<u64> {
     }
 }
 
-/// One periodic worker covers existing rows, model writes, web edits and embedding model changes.
+/// Embeds new and changed memories every 30 seconds. One periodic worker covers existing rows, model writes, web
+/// edits and embedding model changes.
 pub fn spawn(bot: Arc<Bot>) {
     let Some(ai) = client(&bot).cloned() else { return };
-    tokio::spawn(embed_forever(bot, ai));
-}
-
-/// Embeds new and changed memories every 30 seconds.
-async fn embed_forever(bot: Arc<Bot>, ai: OpenRouter) -> ! {
-    let model = &bot.config.openrouter_embedding_model;
-    let mut interval = tokio::time::interval(Duration::from_secs(30));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        interval.tick().await;
-        match embed_pending(&bot.db, &ai, model).await {
+    super::spawn_every(Duration::from_secs(30), (bot, ai), |(bot, ai)| async move {
+        match embed_pending(&bot.db, &ai, &bot.config.openrouter_embedding_model).await {
             Ok(0) => {}
             Ok(stored) => tracing::info!(kind = "memory_embeddings", stored, "Embedded memories"),
-            Err(error) => {
-                tracing::warn!(kind = "memory_embeddings", %error, "Embedding deferred until next sweep");
-            }
+            Err(error) => tracing::warn!(kind = "memory_embeddings", %error, "Embedding deferred until next sweep"),
         }
-    }
+    });
 }
 
 #[cfg(test)]

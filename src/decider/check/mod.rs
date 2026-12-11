@@ -3,13 +3,16 @@
 use super::{cooldown::Cooldown, questions, reply_gate::ReplyGate};
 use crate::sync::lock;
 use crate::{
-    ai::{AiRequest, PERSONA, interject},
+    ai::{
+        AiRequest, PERSONA,
+        interject::{Interjection, interject},
+    },
     bot::Bot,
     config::{Config, ReplyMode},
 };
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -38,20 +41,21 @@ fn decide_reply(
     ReplyDecision { wants, responding, fire }
 }
 
-/// An unprompted post that takes the place of a reply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Interjection {
-    Note,
-    Ruling,
-    Poll,
+/// How long `channel` waits between two posts of `kind`. Rulings and polls share one cooldown.
+fn period(cfg: &Config, channel: u64, kind: Interjection) -> Duration {
+    let policy = cfg.interjections(channel);
+    Duration::from_secs(match kind {
+        Interjection::Note => policy.note_cooldown_secs,
+        Interjection::Ruling | Interjection::Poll => policy.ruling_cooldown_secs,
+    })
 }
 
-fn note_period(cfg: &Config, channel: u64) -> Duration {
-    Duration::from_secs(cfg.interjections(channel).note_cooldown_secs)
-}
-
-fn ruling_period(cfg: &Config, channel: u64) -> Duration {
-    Duration::from_secs(cfg.interjections(channel).ruling_cooldown_secs)
+/// The cooldown `kind` spends.
+fn cooldown(bot: &Bot, kind: Interjection) -> &Mutex<Cooldown> {
+    match kind {
+        Interjection::Note => &bot.note_cooldown,
+        Interjection::Ruling | Interjection::Poll => &bot.ruling_cooldown,
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -75,7 +79,7 @@ fn decide_interjection(
     }
     let policy = cfg.interjections(channel);
     if scores.wrong_claim.is_some_and(|p| p >= policy.wrong_claim_threshold)
-        && notes.try_claim(channel, note_period(cfg, channel), now)
+        && notes.try_claim(channel, period(cfg, channel, Interjection::Note), now)
     {
         return Some(Interjection::Note);
     }
@@ -86,7 +90,7 @@ fn decide_interjection(
     } else {
         return None;
     };
-    rulings.try_claim(channel, ruling_period(cfg, channel), now).then_some(kind)
+    rulings.try_claim(channel, period(cfg, channel, kind), now).then_some(kind)
 }
 
 /// Whether at least two people other than the bot speak in the recent conversation, counting the message itself.
@@ -112,12 +116,12 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             qs.insert("reply".into(), questions::reply());
             qs.insert("followup".into(), questions::followup());
             let now = Instant::now();
-            if !req.message.trim().is_empty()
-                && lock(&bot.note_cooldown).is_open(channel, note_period(cfg, channel), now)
-            {
+            let is_open =
+                |kind: Interjection| lock(cooldown(&bot, kind)).is_open(channel, period(cfg, channel, kind), now);
+            if !req.message.trim().is_empty() && is_open(Interjection::Note) {
                 qs.insert("wrong_claim".into(), questions::wrong_claim());
             }
-            if lock(&bot.ruling_cooldown).is_open(channel, ruling_period(cfg, channel), now) {
+            if is_open(Interjection::Ruling) {
                 if several_speakers(&req) {
                     qs.insert("argument".into(), questions::argument());
                 }
@@ -141,10 +145,10 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             tracing::info!(target: "decider", kind = "check", msg_id = %req.message_id, "Discarding stale check");
             return;
         }
-        let reply = scores.get("reply").copied();
-        let followup = scores.get("followup").copied();
-        let wrong_claim = scores.get("wrong_claim").copied();
-        let argument = scores.get("argument").copied();
+        let score = |id| scores.get(id).copied();
+        let (reply, followup) = (score("reply"), score("followup"));
+        let interjection_scores =
+            InterjectionScores { wrong_claim: score("wrong_claim"), argument: score("argument"), poll: score("poll") };
         let claimed_at = Instant::now();
         let interjection = decide_interjection(
             cfg,
@@ -152,7 +156,7 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             &mut lock(&bot.ruling_cooldown),
             channel,
             claimed_at,
-            InterjectionScores { wrong_claim, argument, poll: scores.get("poll").copied() },
+            interjection_scores,
         );
         let speaker = format!("{PERSONA}: ");
         let bot_in_context =
@@ -166,10 +170,11 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
             bot_in_context,
             interjection.is_some(),
         );
+        let InterjectionScores { wrong_claim, argument, poll } = interjection_scores;
         tracing::info!(target: "decider", kind = "check", channel = %req.channel_id, msg_id = %req.message_id,
             user = %req.user_id, durable, reply = reply.unwrap_or(-1.0), followup = followup.unwrap_or(-1.0),
             wrong_claim = wrong_claim.unwrap_or(-1.0), argument = argument.unwrap_or(-1.0),
-            poll = scores.get("poll").copied().unwrap_or(-1.0), ?interjection,
+            poll = poll.unwrap_or(-1.0), ?interjection,
             wants, responding, fire, bot_in_context, mode = ?cfg.decider_reply_mode,
             latency_ms = started.elapsed().as_millis());
         if fire {
@@ -200,7 +205,7 @@ pub fn spawn(bot: Arc<Bot>, req: AiRequest, ask_reply: bool) {
 
 /// Releases the reservation even if drafting is cancelled. No lock is held across model or Discord work.
 struct InterjectionClaim<'a> {
-    cooldown: &'a std::sync::Mutex<Cooldown>,
+    cooldown: &'a Mutex<Cooldown>,
     channel: u64,
     claimed_at: Instant,
     posted: bool,
@@ -213,17 +218,10 @@ impl Drop for InterjectionClaim<'_> {
 }
 
 /// Draft and deliver the selected interjection, spending the cooldown only when a message is posted.
-async fn deliver_interjection(bot: &Arc<Bot>, req: &AiRequest, kind: Interjection, claimed_at: Instant) -> bool {
-    let cooldown = match kind {
-        Interjection::Note => &bot.note_cooldown,
-        Interjection::Ruling | Interjection::Poll => &bot.ruling_cooldown,
-    };
-    let mut claim = InterjectionClaim { cooldown, channel: req.channel_id.get(), claimed_at, posted: false };
-    claim.posted = match kind {
-        Interjection::Note => interject::note(bot, req).await,
-        Interjection::Ruling => interject::ruling(bot, req).await,
-        Interjection::Poll => interject::start_poll(bot, req).await,
-    };
+async fn deliver_interjection(bot: &Bot, req: &AiRequest, kind: Interjection, claimed_at: Instant) -> bool {
+    let mut claim =
+        InterjectionClaim { cooldown: cooldown(bot, kind), channel: req.channel_id.get(), claimed_at, posted: false };
+    claim.posted = interject(bot, req, kind).await;
     claim.posted
 }
 

@@ -87,9 +87,17 @@ impl Decider {
         Self::new(http.clone(), url?, token?).inspect_err(|error| tracing::warn!("decider disabled: {error}")).ok()
     }
 
-    async fn ask(&self, body: &Value, timeout: Duration) -> Result<Response> {
+    /// Sends `count` questions once no other request is in flight, logging how long that took.
+    async fn ask(&self, kind: &'static str, count: usize, body: &Value, timeout: Duration) -> Result<Response> {
+        let queued = Instant::now();
+        let _permit = self.in_flight.acquire().await?;
+        let queue_ms = queued.elapsed().as_millis();
+        let started = Instant::now();
         let request = self.http.post(&self.url).bearer_auth(&self.token).timeout(timeout).json(body);
-        Ok(request.send().await?.error_for_status()?.json().await?)
+        let response = async { anyhow::Ok(request.send().await?.error_for_status()?.json().await?) }.await;
+        tracing::info!(target: "decider_timing", kind, count, queue_ms,
+            request_ms = started.elapsed().as_millis(), success = response.is_ok());
+        response
     }
 
     /// Asks which of `options` (id to description) best fits `instructions`, returning each option's probability.
@@ -104,16 +112,11 @@ impl Decider {
             return Err(anyhow!("choice requires 2..255 options"));
         }
         tokio::time::timeout(timeout, async {
-            let queued = Instant::now();
-            let _permit = self.in_flight.acquire().await?;
-            let queue_ms = queued.elapsed().as_millis();
             let selection = json!({"type": "choice", "instructions": instructions, "criteria": options});
             let body = json!({"state": state, "questions": {"selection": selection}, "independent": false});
-            let started = Instant::now();
-            let response = self.ask(&body, timeout).await;
-            tracing::info!(target: "decider_timing", kind = "choice", queue_ms,
-                request_ms = started.elapsed().as_millis(), success = response.is_ok());
-            let probabilities = response?
+            let probabilities = self
+                .ask("choice", 1, &body, timeout)
+                .await?
                 .answers
                 .remove("selection")
                 .and_then(|answer| answer.probabilities)
@@ -142,15 +145,7 @@ impl Decider {
                 if batch.is_empty() {
                     break;
                 }
-                let queued = Instant::now();
-                let _permit = self.in_flight.acquire().await?;
-                let queue_ms = queued.elapsed().as_millis();
-                let started = Instant::now();
-                let count = batch.len();
-                let response = self.noul_batch(state, batch, timeout).await;
-                tracing::info!(target: "decider_timing", kind = "noul", count, queue_ms,
-                    request_ms = started.elapsed().as_millis(), success = response.is_ok());
-                scores.extend(response?);
+                scores.extend(self.noul_batch(state, batch, timeout).await?);
             }
             Ok::<_, anyhow::Error>(scores)
         })
@@ -164,8 +159,8 @@ impl Decider {
         timeout: Duration,
     ) -> Result<HashMap<String, f32>> {
         let ids: Vec<String> = questions.keys().cloned().collect();
-        let response =
-            self.ask(&json!({ "state": state, "questions": questions, "independent": true }), timeout).await?;
+        let body = json!({ "state": state, "questions": questions, "independent": true });
+        let response = self.ask("noul", ids.len(), &body, timeout).await?;
         ids.into_iter()
             .map(|id| {
                 let p = response.answers.get(&id).and_then(|a| a.noul);

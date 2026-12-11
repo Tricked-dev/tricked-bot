@@ -114,6 +114,35 @@ fn arguments_need_another_human_speaker() {
     req.conversation.push("bob: spaces".into());
     assert!(several_speakers(&req));
 }
+
+/// A live-mode bot whose model and Discord API are served at `address`, with a model only given `api_key`.
+fn live_bot(address: std::net::SocketAddr, api_key: Option<&str>) -> Bot {
+    let mut bot = crate::testing::test_bot();
+    bot.config = live_config();
+    bot.config.openrouter_base_url = format!("http://{address}");
+    bot.config.openrouter_api_key = api_key.map(Into::into);
+    bot.ai = crate::ai::openrouter::OpenRouter::from_config(bot.web.clone(), &bot.config);
+    bot.http = crate::testing::discord_at(address);
+    bot
+}
+
+/// Selects an interjection for a certain `kind` score in `channel`, claiming its cooldown at `now`.
+fn select(bot: &Bot, channel: u64, kind: Interjection, now: Instant) -> Option<Interjection> {
+    let scores = InterjectionScores {
+        wrong_claim: (kind == Interjection::Note).then_some(1.0),
+        argument: (kind == Interjection::Ruling).then_some(1.0),
+        poll: (kind == Interjection::Poll).then_some(1.0),
+    };
+    decide_interjection(
+        &bot.config,
+        &mut lock(&bot.note_cooldown),
+        &mut lock(&bot.ruling_cooldown),
+        channel,
+        now,
+        scores,
+    )
+}
+
 #[tokio::test]
 async fn declined_or_failed_drafts_do_not_spend_the_channel_cooldown() {
     use axum::{Json, Router, routing::post};
@@ -124,43 +153,20 @@ async fn declined_or_failed_drafts_do_not_spend_the_channel_cooldown() {
         post(|| async { Json(json!({"choices": [{"message": {"content": "{\"note\":null,\"action\":\"none\"}"}}]})) }),
     );
     let address = crate::testing::serve(app).await;
-    for model_available in [true, false] {
+    for api_key in [Some("test-key"), None] {
         for kind in [Interjection::Note, Interjection::Ruling, Interjection::Poll] {
-            let mut bot = crate::testing::test_bot();
-            bot.config = live_config();
-            bot.config.openrouter_base_url = format!("http://{address}");
-            bot.config.openrouter_api_key = model_available.then(|| "test-key".into());
-            bot.ai = crate::ai::openrouter::OpenRouter::from_config(bot.web.clone(), &bot.config);
-            let bot = Arc::new(bot);
+            let bot = live_bot(address, api_key);
             let req = crate::ai::tests::request("a candidate the drafting model declines");
             let channel = req.channel_id.get();
             let now = Instant::now();
-            let selected = decide_interjection(
-                &bot.config,
-                &mut lock(&bot.note_cooldown),
-                &mut lock(&bot.ruling_cooldown),
-                channel,
-                now,
-                InterjectionScores {
-                    wrong_claim: (kind == Interjection::Note).then_some(1.0),
-                    argument: (kind == Interjection::Ruling).then_some(1.0),
-                    poll: (kind == Interjection::Poll).then_some(1.0),
-                },
-            );
-            assert_eq!(selected, Some(kind));
+            assert_eq!(select(&bot, channel, kind, now), Some(kind));
             deliver_interjection(&bot, &req, kind, now).await;
-            let open = match kind {
-                Interjection::Note => {
-                    lock(&bot.note_cooldown).is_open(channel, note_period(&bot.config, channel), Instant::now())
-                }
-                Interjection::Ruling | Interjection::Poll => {
-                    lock(&bot.ruling_cooldown).is_open(channel, ruling_period(&bot.config, channel), Instant::now())
-                }
-            };
-            assert!(open, "{kind:?} must remain eligible after no post; model_available={model_available}");
+            let open = lock(cooldown(&bot, kind)).is_open(channel, period(&bot.config, channel, kind), Instant::now());
+            assert!(open, "{kind:?} must remain eligible after no post; api_key={api_key:?}");
         }
     }
 }
+
 #[tokio::test]
 async fn delivered_interjections_spend_the_channel_cooldown() {
     use axum::{
@@ -176,57 +182,27 @@ async fn delivered_interjections_spend_the_channel_cooldown() {
         .fallback(any(|| async { Json(crate::testing::message(42, 3, "bot", "posted")) }));
     let address = crate::testing::serve(app).await;
     for kind in [Interjection::Note, Interjection::Ruling, Interjection::Poll] {
-        let mut bot = crate::testing::test_bot();
-        bot.config = live_config();
-        bot.config.openrouter_base_url = format!("http://{address}");
-        bot.config.openrouter_api_key = Some("test-key".into());
-        bot.ai = crate::ai::openrouter::OpenRouter::from_config(bot.web.clone(), &bot.config);
-        bot.http = twilight_http::Client::builder()
-            .token("test-token".into())
-            .proxy(address.to_string(), true)
-            .ratelimiter(None)
-            .build()
-            .into();
-        let bot = Arc::new(bot);
+        let bot = live_bot(address, Some("test-key"));
         let source = crate::testing::message(10, 2, "alice", "miku or teto?");
-        bot.cache.update(&twilight_gateway::Event::MessageCreate(Box::new(
-            twilight_model::gateway::payload::incoming::MessageCreate(source.clone()),
-        )));
+        crate::testing::cache(&bot, source.clone());
         let req = bot.snapshot(&source);
         let channel = req.channel_id.get();
         let now = Instant::now();
-        assert_eq!(
-            decide_interjection(
-                &bot.config,
-                &mut lock(&bot.note_cooldown),
-                &mut lock(&bot.ruling_cooldown),
-                channel,
-                now,
-                InterjectionScores {
-                    wrong_claim: (kind == Interjection::Note).then_some(1.0),
-                    argument: (kind == Interjection::Ruling).then_some(1.0),
-                    poll: (kind == Interjection::Poll).then_some(1.0),
-                },
-            ),
-            Some(kind)
-        );
+        assert_eq!(select(&bot, channel, kind, now), Some(kind));
         deliver_interjection(&bot, &req, kind, now).await;
-        let cooldown = match kind {
-            Interjection::Note => &bot.note_cooldown,
-            Interjection::Ruling | Interjection::Poll => &bot.ruling_cooldown,
-        };
-        assert!(!lock(cooldown).is_open(channel, Duration::from_secs(1), Instant::now()));
+        assert!(!lock(cooldown(&bot, kind)).is_open(channel, Duration::from_secs(1), Instant::now()));
     }
 }
 
 #[test]
 fn abandoned_interjection_releases_its_reservation() {
-    let cooldown = std::sync::Mutex::new(Cooldown::default());
+    let cooldown = Mutex::new(Cooldown::default());
     let now = Instant::now();
     assert!(lock(&cooldown).try_claim(1, Duration::from_secs(3600), now));
     drop(InterjectionClaim { cooldown: &cooldown, channel: 1, claimed_at: now, posted: false });
     assert!(lock(&cooldown).is_open(1, Duration::from_secs(3600), now));
 }
+
 #[test]
 fn open_choices_use_channel_thresholds_and_share_the_ruling_cooldown() {
     let mut cfg = live_config();
@@ -280,25 +256,13 @@ async fn ordinary_open_choice_reaches_the_poll_delivery_pipeline_without_an_argu
             async { Json(crate::testing::message(42, 3, "bot", "")) }
         }));
     let address = crate::testing::serve(app).await;
-    let mut bot = crate::testing::test_bot();
-    bot.config = live_config();
+    let mut bot = live_bot(address, Some("test-key"));
     bot.config.decider_check_timeout_ms = 2000;
-    bot.config.openrouter_base_url = format!("http://{address}");
-    bot.config.openrouter_api_key = Some("test-key".into());
-    bot.ai = crate::ai::openrouter::OpenRouter::from_config(bot.web.clone(), &bot.config);
     bot.decider = Some(
         crate::decider::Decider::new(bot.web.clone(), format!("http://{address}/judge"), "test-key".into()).unwrap(),
     );
-    bot.http = twilight_http::Client::builder()
-        .token("test-token".into())
-        .proxy(address.to_string(), true)
-        .ratelimiter(None)
-        .build()
-        .into();
     let source = crate::testing::message(10, 2, "alice", "miku or teto, who is better?");
-    bot.cache.update(&twilight_gateway::Event::MessageCreate(Box::new(
-        twilight_model::gateway::payload::incoming::MessageCreate(source.clone()),
-    )));
+    crate::testing::cache(&bot, source.clone());
     let req = bot.snapshot(&source);
     spawn(Arc::new(bot), req, true);
     let posted = tokio::time::timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();

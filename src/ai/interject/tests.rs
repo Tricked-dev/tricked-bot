@@ -3,6 +3,7 @@
 use twilight_model::id::Id;
 
 use super::{format::*, *};
+use crate::ai::openrouter::parse_json;
 
 #[test]
 fn input_holds_the_conversation_reply_target_and_latest_message() {
@@ -20,14 +21,15 @@ fn input_holds_the_conversation_reply_target_and_latest_message() {
 
 #[test]
 fn note_parses_with_a_source_and_backs_out_on_null() {
-    let response = parse_response("```json\n{\"note\": \"Bats Aren't Blind.\", \"source\": \"Britannica\"}\n```");
+    let response = parse_json("```json\n{\"note\": \"Bats Aren't Blind.\", \"source\": \"Britannica\"}\n```");
     assert_eq!(note_text(&response.unwrap()).as_deref(), Some("bats aren't blind\n\nsource: Britannica"));
-    let response: NoteResponse = parse_response(r#"{"note": "nope", "source": null}"#).unwrap();
+    let response: NoteResponse = parse_json(r#"{"note": "nope", "source": null}"#).unwrap();
     assert_eq!(note_text(&response).as_deref(), Some("nope"));
     for backed_out in [r#"{"note": null}"#, r#"{"note": "  "}"#, r#"{"note": "null"}"#, "{}"] {
-        assert_eq!(note_text(&parse_response(backed_out).unwrap()), None, "{backed_out}");
+        assert_eq!(note_text(&parse_json(backed_out).unwrap()), None, "{backed_out}");
     }
-    assert!(parse_response::<NoteResponse>("no JSON").is_err());
+    assert!(parse_json::<NoteResponse>("no JSON").is_err());
+    assert!(parse_json::<NoteResponse>("} malformed {").is_err());
 }
 
 #[test]
@@ -42,19 +44,19 @@ fn note_embed_looks_like_a_community_note() {
 
 #[test]
 fn verdicts_parse_and_back_out() {
-    let ruling = parse_response(r#"{"action": "ruling", "ruling": "Ruling: bob is right, alice cope."}"#);
+    let ruling = parse_json(r#"{"action": "ruling", "ruling": "Ruling: bob is right, alice cope."}"#);
     assert_eq!(settlement(ruling.unwrap()), Some(Settlement::Ruling("ruling: bob is right, alice cope".into())));
     for passed in
         [r#"{"action": "none"}"#, r#"{"action": "none", "reason": "banter"}"#, r#"{"action": "ruling", "ruling": " "}"#]
     {
-        assert_eq!(settlement(parse_response(passed).unwrap()), None, "{passed}");
+        assert_eq!(settlement(parse_json(passed).unwrap()), None, "{passed}");
     }
-    assert!(parse_response::<Verdict>(r#"{"action": "vibes"}"#).is_err());
+    assert!(parse_json::<Verdict>(r#"{"action": "vibes"}"#).is_err());
 }
 
 #[test]
 fn poll_verdict_becomes_a_discord_poll() {
-    let verdict = parse_response(r#"{"action": "poll", "question": "Who's right?", "answers": ["alice", "Bob"]}"#);
+    let verdict = parse_json(r#"{"action": "poll", "question": "Who's right?", "answers": ["alice", "Bob"]}"#);
     let Some(Settlement::Poll(poll, hours)) = settlement(verdict.unwrap()) else { panic!("expected a poll") };
     assert_eq!(hours, 1, "polls without hours last the minimum");
     assert_eq!(poll.question.text.as_deref(), Some("who's right?"));
@@ -68,8 +70,7 @@ fn poll_verdict_becomes_a_discord_poll() {
     assert_eq!(body["message_reference"]["message_id"], "9");
     assert_eq!(body["allowed_mentions"], json!({"parse": []}));
     for (hours, expected) in [("0", 1), ("48", 48), ("9999", 168)] {
-        let verdict =
-            parse_response(&format!(r#"{{"action":"poll","question":"q","answers":["a","b"],"hours":{hours}}}"#));
+        let verdict = parse_json(&format!(r#"{{"action":"poll","question":"q","answers":["a","b"],"hours":{hours}}}"#));
         let Some(Settlement::Poll(_, hours)) = settlement(verdict.unwrap()) else { panic!("expected a poll") };
         assert_eq!(hours, expected);
     }

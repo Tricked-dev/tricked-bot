@@ -63,23 +63,16 @@ pub async fn clean_user(db: &Pool, decider: &Decider, locks: &AuthorLocks, autho
     Ok(())
 }
 
-/// One periodic worker covers existing overflow, model writes, and manual web additions.
+/// Archives overflowing memories every minute. One periodic worker covers existing overflow, model writes, and
+/// manual web additions.
 pub fn spawn(bot: Arc<Bot>) {
     let Some(decider) = bot.decider.clone() else { return };
-    tokio::spawn(sweep_forever(bot, decider));
-}
-
-/// Archives overflowing memories every minute.
-async fn sweep_forever(bot: Arc<Bot>, decider: Decider) -> ! {
-    let mut interval = tokio::time::interval(Duration::from_mins(1));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        interval.tick().await;
+    super::spawn_every(Duration::from_mins(1), (bot, decider), |(bot, decider)| async move {
         let authors = match db::memories::users_over_limit(&bot.db, LIMIT).await {
             Ok(authors) => authors,
             Err(error) => {
                 tracing::warn!(target: "decider", kind = "memory_cleanup", %error, "Cleanup scan failed");
-                continue;
+                return;
             }
         };
         for author in authors {
@@ -87,7 +80,7 @@ async fn sweep_forever(bot: Arc<Bot>, decider: Decider) -> ! {
                 tracing::warn!(target: "decider", kind = "memory_cleanup", user = author, %error, "Cleanup deferred until next sweep");
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

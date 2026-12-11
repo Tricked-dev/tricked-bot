@@ -2,11 +2,11 @@
 
 use std::{ops::Range, time::Duration};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use rand::{random_bool, random_range};
 
 use crate::{
-    ai::openrouter::{self, ChatRequest, Message, Role},
+    ai::openrouter::{self, ChatRequest},
     bot::Bot,
     db,
 };
@@ -29,18 +29,12 @@ const PROMPTS: [&str; 3] = [
 /// Asks the model for a fresh expression, retrying until one evaluates and hasn't been asked before. Returns the
 /// question and its answer.
 pub async fn question(bot: &Bot) -> Result<(String, f64)> {
-    let ai = bot.ai.as_ref().ok_or_else(|| anyhow!("OpenRouter API key not configured"))?;
+    let ai = bot.ai()?;
     for attempt in 1..=ATTEMPTS {
         let prompt = PROMPTS[random_range(0..PROMPTS.len())].replace("{examples}", &examples());
-        let model = &bot.config.openrouter_model;
-        let request = ChatRequest {
-            model: model.clone(),
-            messages: vec![Message::new(Role::System, SYSTEM), Message::new(Role::User, prompt)],
-            temperature: openrouter::temperature(model, 0.9),
-            reasoning: Some(openrouter::no_reasoning()),
-            max_tokens: 50,
-            ..ChatRequest::default()
-        };
+        let request = ChatRequest::new(&bot.config.openrouter_model, SYSTEM, prompt, 50)
+            .with_temperature(0.9)
+            .with_reasoning(openrouter::no_reasoning());
         let question = match ai.complete(&request, TIMEOUT).await {
             Ok(question) => tidy(&question).to_owned(),
             Err(error) => {

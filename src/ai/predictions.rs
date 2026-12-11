@@ -63,7 +63,7 @@ fn follow_up_note(name: &str, prediction: &Prediction) -> String {
 
 /// Posts the follow-up for one due prediction, as a reply to the message the bot was answering when it made it.
 async fn follow_up(bot: &Bot, prediction: &Prediction) -> Result<()> {
-    let ai = bot.ai.as_ref().ok_or_else(|| anyhow!("OpenRouter API key not configured"))?;
+    let ai = bot.ai()?;
     let user_id = Id::new_checked(prediction.user_id.cast_unsigned()).ok_or_else(|| anyhow!("invalid user id"))?;
     let channel_id =
         Id::new_checked(prediction.channel_id.cast_unsigned()).ok_or_else(|| anyhow!("invalid channel"))?;
@@ -98,17 +98,10 @@ async fn follow_up(bot: &Bot, prediction: &Prediction) -> Result<()> {
 
 /// Checks for due predictions every [`SWEEP`] and follows up on them.
 pub fn spawn(bot: Arc<Bot>) {
-    if bot.ai.is_some() {
-        tokio::spawn(follow_up_forever(bot));
+    if bot.ai.is_none() {
+        return;
     }
-}
-
-/// Follows up on due predictions every [`SWEEP`].
-async fn follow_up_forever(bot: Arc<Bot>) -> ! {
-    let mut interval = tokio::time::interval(SWEEP);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        interval.tick().await;
+    super::spawn_every(SWEEP, bot, |bot| async move {
         // Claim just before attempting delivery so later entries do not lose their lease while waiting on
         // earlier model requests. Each attempt is bounded below the ten-minute database lease.
         for _ in 0..PER_SWEEP {
@@ -136,7 +129,7 @@ async fn follow_up_forever(bot: Arc<Bot>) -> ! {
                         "Prediction follow-up failed: {error}"),
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

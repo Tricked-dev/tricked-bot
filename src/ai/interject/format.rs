@@ -1,8 +1,7 @@
 //! What the drafting model answers for an interjection, and the Discord embed or poll it becomes.
 
 use crate::ai::output;
-use anyhow::{Result, anyhow};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::json;
 use std::{fmt::Write as _, time::Duration};
 use twilight_model::{
@@ -55,16 +54,6 @@ pub(super) enum Verdict {
 pub(super) enum Settlement {
     Ruling(String),
     Poll(Poll, u32),
-}
-
-/// Parses the outermost JSON object, tolerating code fences or prose around it.
-pub(super) fn parse_response<T: DeserializeOwned>(text: &str) -> Result<T> {
-    let start = text.find('{').ok_or_else(|| anyhow!("Response contains no JSON object"))?;
-    let end = text
-        .rfind('}')
-        .filter(|end| *end >= start)
-        .ok_or_else(|| anyhow!("Response contains no complete JSON object"))?;
-    serde_json::from_str(&text[start..=end]).map_err(|e| anyhow!("Failed to parse response JSON: {e}"))
 }
 
 pub(super) fn clip(text: &str, chars: usize) -> String {

@@ -35,7 +35,8 @@ pub fn image_extension(url: &str) -> Option<&'static str> {
     extension_of(reqwest::Url::parse(url).ok()?.path())
 }
 
-fn allowed_url(raw: &str) -> bool {
+/// Whether `raw` is an HTTPS URL on a known Discord, Tenor or Giphy media host.
+pub fn allowed_url(raw: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(raw) else {
         return false;
     };
@@ -145,18 +146,27 @@ async fn download(client: &reqwest::Client, source: &MediaSource) -> Result<Vec<
     if !allowed_url(&source.url) {
         return Err(anyhow!("unsupported image host"));
     }
-    let mut response = client.get(&source.url).send().await?.error_for_status()?;
-    if response.content_length().is_some_and(|size| size > MAX_BYTES as u64) {
-        return Err(anyhow!("image exceeds 10 MiB limit"));
+    let response = client.get(&source.url).send().await?.error_for_status()?;
+    first_frame(read_capped(response, MAX_BYTES).await?, source.gif_video).await
+}
+
+/// The non-empty body of `response`, failing past `limit` bytes even without a Content-Length.
+pub async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let too_big = || anyhow!("download exceeds {} MiB limit", limit >> 20);
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(too_big());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > MAX_BYTES {
-            return Err(anyhow!("image exceeds 10 MiB limit"));
+        if bytes.len() + chunk.len() > limit {
+            return Err(too_big());
         }
         bytes.extend_from_slice(&chunk);
     }
-    first_frame(bytes, source.gif_video).await
+    if bytes.is_empty() {
+        return Err(anyhow!("empty download"));
+    }
+    Ok(bytes)
 }
 
 /// The user turn `text` as model input, plus first frames of the images in `sources`.

@@ -44,6 +44,23 @@ pub fn replyable(msg: &Message) -> bool {
     )
 }
 
+/// Runs `work` on a copy of `state` every `period` in the background, skipping ticks missed while it was busy.
+pub fn spawn_every<S, F, Fut>(period: std::time::Duration, state: S, work: F)
+where
+    S: Clone + Send + 'static,
+    F: Fn(S) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+{
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            work(state.clone()).await;
+        }
+    });
+}
+
 /// Whether `msg` is Discord's announcement that a poll ended.
 pub fn is_poll_result(msg: &Message) -> bool {
     msg.embeds.iter().any(|embed| embed.kind == "poll_result")

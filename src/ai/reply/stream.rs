@@ -12,7 +12,7 @@ use twilight_model::id::{
 
 use super::{
     AI_ERROR,
-    post::{PostedSlot, post},
+    post::{Payload, PostedSlot, post},
 };
 use crate::ai::{output, timing};
 
@@ -85,7 +85,7 @@ pub(super) async fn stream_to_discord(
                         }
                     }
                 } else if finished || text.split_whitespace().count() >= 2 || text.ends_with(char::is_whitespace) {
-                    let id = post(http, channel_id, reply_to, Some(text.clone()), posted_slot).await?;
+                    let id = post(http, channel_id, reply_to, Payload::Text(text.clone()), posted_slot).await?;
                     timing::record(source, "first_post", started);
                     message_id = Some(id);
                     last_sent = text;

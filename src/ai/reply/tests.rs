@@ -1,8 +1,9 @@
 //! Tests of replies: bookkeeping, streaming and posting against a local fake of Discord.
 
-use super::{post::*, *};
+use super::*;
 use crate::ai::voice;
 use crate::testing::{message, test_bot};
+use anyhow::anyhow;
 use axum::{Json, Router, extract::State, http::Method, http::StatusCode, routing::any};
 use futures_util::stream;
 use serde_json::{Value, json};
@@ -84,15 +85,13 @@ async fn text_and_gif_are_separate_posts_and_both_are_tracked() {
     let address = crate::testing::serve(app).await;
     let http = crate::testing::discord_at(address);
     let slot = Arc::default();
-    post(&http, Id::new(1), Some(Id::new(10)), Some("skill issue".into()), &slot).await.unwrap();
-    post_gif(&http, Id::new(1), Some(Id::new(10)), true, "https://example.com/reaction.gif".into(), &slot)
-        .await
-        .unwrap();
+    post(&http, Id::new(1), Some(Id::new(10)), Payload::Text("skill issue".into()), &slot).await.unwrap();
+    post(&http, Id::new(1), None, Payload::Text("https://example.com/reaction.gif".into()), &slot).await.unwrap();
     let requests = seen.lock().await;
     assert_eq!(requests[0]["content"], "skill issue");
     assert_eq!(requests[1]["content"], "https://example.com/reaction.gif");
     assert_eq!(requests[0]["message_reference"]["message_id"], "10");
-    assert!(requests[1].get("message_reference").is_none(), "the accompanying GIF must not repeat the reply header");
+    assert!(requests[1].get("message_reference").is_none());
     assert_eq!(lock(&slot).ids, [Id::new(41), Id::new(42)]);
     drop(requests);
     let mut bot = test_bot();
@@ -105,11 +104,6 @@ async fn text_and_gif_are_separate_posts_and_both_are_tracked() {
     assert_eq!(cancel_answering(&bot, Id::new(9), &[Id::new(10)]), Vec::<Id<MessageMarker>>::new());
     assert_eq!(cancel_answering(&bot, Id::new(1), &[Id::new(10)]), [Id::new(41), Id::new(42)]);
     assert!(lock(&bot.replies.tasks).completed.is_empty());
-    post_gif(&http, Id::new(1), Some(Id::new(20)), false, "https://example.com/solo.gif".into(), &Arc::default())
-        .await
-        .unwrap();
-    let seen = seen.lock().await;
-    assert_eq!(seen[2]["message_reference"]["message_id"], "20");
 }
 
 #[tokio::test]
@@ -132,7 +126,7 @@ async fn native_voice_post_keeps_mime_metadata_and_tracking_through_the_http_cli
         waveform: "AA==".into(),
         text: "hello".into(),
     };
-    assert_eq!(post_inner(&http, Id::new(1), None, None, Some(clip), &slot).await, Some(Id::new(42)));
+    assert_eq!(post(&http, Id::new(1), None, Payload::Voice(clip), &slot).await, Some(Id::new(42)));
     assert_eq!(lock(&slot).ids, [Id::new(42)]);
 }
 

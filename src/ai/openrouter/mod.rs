@@ -4,14 +4,14 @@ mod sse;
 mod wire;
 
 use self::sse::{Event, parse_event};
-pub use self::wire::{ChatRequest, Content, ImageUrl, Message, Part, Role, no_reasoning, temperature};
+pub use self::wire::{ChatRequest, Content, ImageUrl, Message, Part, Role, is_claude, no_reasoning, parse_json};
 use self::wire::{Completion, EmbeddingRequest, Embeddings};
 use crate::config::Config;
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Stream, StreamExt, stream};
 use reqwest::{Client, RequestBuilder, StatusCode};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -24,25 +24,6 @@ pub struct OpenRouter {
     api_key: String,
     site_url: Option<String>,
     site_name: Option<String>,
-}
-
-/// Bounded downloads also cover chunked responses with no Content-Length.
-pub(super) async fn audio_bytes(mut response: reqwest::Response) -> Result<Vec<u8>> {
-    const LIMIT: usize = 8 * 1024 * 1024;
-    if response.content_length().is_some_and(|size| size > LIMIT as u64) {
-        bail!("Audio exceeds 8 MiB limit");
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > LIMIT {
-            bail!("Audio exceeds 8 MiB limit");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() {
-        bail!("Empty audio response");
-    }
-    Ok(bytes)
 }
 
 const ATTEMPTS: u32 = 3;
@@ -106,7 +87,7 @@ impl OpenRouter {
         }
         let response =
             self.post(&self.speech_endpoint, &body, Duration::from_secs(90)).send().await?.error_for_status()?;
-        audio_bytes(response).await
+        super::media::read_capped(response, 8 << 20).await
     }
 
     pub async fn transcribe(&self, model: &str, wav: &[u8]) -> Result<String> {
@@ -141,6 +122,12 @@ impl OpenRouter {
             "" => bail!("OpenRouter returned empty content"),
             text => Ok(text.to_owned()),
         }
+    }
+
+    /// Asks for a JSON object and parses it, tolerating code fences or prose around it.
+    pub async fn complete_json<T: DeserializeOwned>(&self, mut request: ChatRequest, timeout: Duration) -> Result<T> {
+        request.response_format = Some(json!({ "type": "json_object" }));
+        parse_json(&self.complete(&request, timeout).await?)
     }
 
     /// Streams content deltas as they arrive from the server-sent event stream.

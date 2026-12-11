@@ -1,6 +1,6 @@
 //! Recorded speech: durable at-most-once STT claims, cached conversation text and Discord-ready audio.
 
-use super::{AiRequest, openrouter};
+use super::{AiRequest, media};
 use crate::sync::{lock, read, write};
 use crate::{bot::Bot, db, services::ffmpeg};
 use anyhow::{Result, anyhow, bail};
@@ -104,36 +104,23 @@ async fn transcript(bot: &Arc<Bot>, message: &Message) -> Result<String> {
     .map_err(|_| anyhow!("transcription is pending or was interrupted; clip is not rebilled"))?
 }
 
-fn allowed_audio_url(raw: &str) -> bool {
-    reqwest::Url::parse(raw).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.port_or_known_default() == Some(443)
-            && matches!(u.host_str(), Some("cdn.discordapp.com" | "media.discordapp.net"))
-    })
-}
-
 async fn transcribe_attachment(bot: &Bot, message: &Message) -> Result<String> {
+    const LIMIT: usize = 8 << 20;
     let attachment = &message.attachments[0];
-    if !allowed_audio_url(&attachment.url) {
+    if !media::allowed_url(&attachment.url) {
         bail!("unsupported voice attachment host");
     }
-    if attachment.size > 8 * 1024 * 1024 {
+    if attachment.size > LIMIT as u64 {
         bail!("voice attachment exceeds 8 MiB");
     }
     let response = bot.media.get(&attachment.url).send().await?.error_for_status()?;
-    let bytes = openrouter::audio_bytes(response).await?;
+    let bytes = media::read_capped(response, LIMIT).await?;
     let pcm = ffmpeg::run(bytes, &[], &["-t", "121", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le"]).await?;
     if pcm.len() > 120 * 16000 * 2 {
         bail!("voice message exceeds two minutes");
     }
     let wav = ffmpeg::run(pcm, &["-f", "s16le", "-ac", "1", "-ar", "16000"], &["-f", "wav"]).await?;
-    bot.ai
-        .as_ref()
-        .ok_or_else(|| anyhow!("OpenRouter not configured"))?
-        .transcribe(&bot.config.openrouter_stt_model, &wav)
-        .await
+    bot.ai()?.transcribe(&bot.config.openrouter_stt_model, &wav).await
 }
 
 pub struct VoiceClip {
@@ -172,12 +159,8 @@ pub fn upload_request(
 }
 
 pub async fn synthesize(bot: &Bot, text: &str) -> Result<VoiceClip> {
-    let bytes = bot
-        .ai
-        .as_ref()
-        .ok_or_else(|| anyhow!("OpenRouter not configured"))?
-        .speech(&bot.config.openrouter_tts_model, bot.config.openrouter_tts_voice.as_deref(), text)
-        .await?;
+    let bytes =
+        bot.ai()?.speech(&bot.config.openrouter_tts_model, bot.config.openrouter_tts_voice.as_deref(), text).await?;
     encode(bytes, text.to_owned()).await
 }
 
@@ -253,18 +236,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn attachment_downloads_only_use_discord_https() {
-        assert!(allowed_audio_url("https://cdn.discordapp.com/attachments/1/voice.ogg?x=1"));
-        for url in [
-            "http://cdn.discordapp.com/a",
-            "https://cdn.discordapp.com.evil.test/a",
-            "https://user:pass@cdn.discordapp.com/a",
-            "http://127.0.0.1/a",
-        ] {
-            assert!(!allowed_audio_url(url));
-        }
-    }
     #[tokio::test]
     async fn transcript_content_does_not_replace_raw_gateway_text() {
         let bot = crate::testing::test_bot();

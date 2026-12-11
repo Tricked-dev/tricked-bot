@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use tokio::task::AbortHandle;
 use twilight_model::id::{
     Id,
@@ -23,7 +23,7 @@ mod stream;
 
 use self::{
     extras::{attach_gif, attach_voice},
-    post::{PostedSlot, post},
+    post::{Payload, PostedSlot, post},
     stream::{Streamed, stream_to_discord},
 };
 use super::{AiRequest, output, predictions, prompt, recall, refusal, timing};
@@ -203,14 +203,8 @@ async fn run(bot: Arc<Bot>, req: AiRequest, posted: Arc<PostedSlot>, generation:
     timing::record(req.message_id, "reply_total", started);
     if let Err(error) = result {
         tracing::error!(target: "decider", kind = "reply", msg_id = %req.message_id, "AI reply failed: {error}");
-        post(
-            &bot.http,
-            req.channel_id,
-            req.reply_ref(),
-            Some(format!("{AI_ERROR}: reply or memory recall unavailable.")),
-            &posted,
-        )
-        .await;
+        let text = format!("{AI_ERROR}: reply or memory recall unavailable.");
+        post(&bot.http, req.channel_id, req.reply_ref(), Payload::Text(text), &posted).await;
     }
     bot.replies.finish(key, generation);
 }
@@ -221,7 +215,7 @@ pub fn is_current(bot: &Bot, req: &AiRequest) -> bool {
 }
 
 async fn reply(bot: &Bot, req: &AiRequest, posted_slot: &Arc<PostedSlot>, generation: u64) -> Result<()> {
-    let ai = bot.ai.as_ref().ok_or_else(|| anyhow!("OpenRouter API key not configured"))?;
+    let ai = bot.ai()?;
     // Memory recall waits on the decider, so the profile lookup and image downloads run alongside it.
     let user = async {
         db::users::ensure(&bot.db, req.user_id.get(), &req.user_name).await?;

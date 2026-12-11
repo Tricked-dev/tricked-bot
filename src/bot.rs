@@ -122,4 +122,9 @@ impl Bot {
             config,
         })
     }
+
+    /// The `OpenRouter` client, or an error when no API key is configured.
+    pub fn ai(&self) -> Result<&OpenRouter> {
+        self.ai.as_ref().ok_or_else(|| anyhow::anyhow!("OpenRouter API key not configured"))
+    }
 }

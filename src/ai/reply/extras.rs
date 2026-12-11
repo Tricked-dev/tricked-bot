@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::post::{PostedSlot, post, post_gif, post_inner};
+use super::post::{Payload, PostedSlot, post};
 use crate::{
     ai::{AiRequest, gif, output, timing, voice},
     bot::Bot,
@@ -10,7 +10,8 @@ use crate::{
     sync::lock,
 };
 
-/// Sends the GIF as a separate message containing only its URL, leaving the text reply untouched.
+/// Sends the GIF as a separate message containing only its URL, leaving the text reply untouched. Only a GIF-only
+/// response gets a reply header; a GIF accompanying text is a plain follow-on message.
 pub(super) async fn attach_gif(bot: &Bot, req: &AiRequest, query: &str, text_posted: bool, slot: &Arc<PostedSlot>) {
     if bot.config.disable_gifs {
         return;
@@ -26,37 +27,33 @@ pub(super) async fn attach_gif(bot: &Bot, req: &AiRequest, query: &str, text_pos
             return;
         }
     };
-    post_gif(&bot.http, req.channel_id, req.reply_ref(), text_posted, url, slot).await;
+    let reply_to = req.reply_ref().filter(|_| !text_posted);
+    post(&bot.http, req.channel_id, reply_to, Payload::Text(url), slot).await;
 }
 
+/// Sends `text` as a voice message, or as text when synthesis or posting fails and nothing else was posted.
 pub(super) async fn attach_voice(bot: &Bot, req: &AiRequest, text: &str, slot: &Arc<PostedSlot>) {
     if bot.config.disable_voice || bot.config.openrouter_tts_model.is_empty() {
         return;
     }
-    let clip = match timing::measure(req.message_id, "tts", voice::synthesize(bot, text)).await {
-        Ok(clip) => clip,
-        Err(error) => {
-            tracing::warn!(target: "voice", msg_id = %req.message_id, %error, "Voice synthesis failed");
-            if lock(slot).ids.is_empty() {
-                post(&bot.http, req.channel_id, req.reply_ref(), Some(output::discord_text(text)), slot).await;
+    match timing::measure(req.message_id, "tts", voice::synthesize(bot, text)).await {
+        Ok(clip) => {
+            let spoken = clip.text.clone();
+            let reply_to = req.reply_ref().filter(|_| lock(slot).ids.is_empty());
+            if let Some(id) = post(&bot.http, req.channel_id, reply_to, Payload::Voice(clip), slot).await {
+                bot.voice.remember(id.get(), spoken.clone());
+                let model = &bot.config.openrouter_tts_model;
+                if let Err(error) =
+                    db::voice::save_spoken(&bot.db, id.get(), req.channel_id.get(), &spoken, model).await
+                {
+                    tracing::warn!(target: "voice", msg_id = %id, %error, "Saving generated speech text failed");
+                }
+                return;
             }
-            return;
         }
-    };
-    let spoken = clip.text.clone();
-    let reply_to = req.reply_ref().filter(|_| lock(slot).ids.is_empty());
-    if let Some(id) = post_inner(&bot.http, req.channel_id, reply_to, None, Some(clip), slot).await {
-        bot.voice.remember(id.get(), spoken.clone());
-        if let Err(error) =
-            db::voice::save_spoken(&bot.db, id.get(), req.channel_id.get(), &spoken, &bot.config.openrouter_tts_model)
-                .await
-        {
-            tracing::warn!(target: "voice", msg_id = %id, %error, "Saving generated speech text failed");
-        }
-    } else {
-        let empty = lock(slot).ids.is_empty();
-        if empty {
-            post(&bot.http, req.channel_id, req.reply_ref(), Some(output::discord_text(text)), slot).await;
-        }
+        Err(error) => tracing::warn!(target: "voice", msg_id = %req.message_id, %error, "Voice synthesis failed"),
+    }
+    if lock(slot).ids.is_empty() {
+        post(&bot.http, req.channel_id, req.reply_ref(), Payload::Text(output::discord_text(text)), slot).await;
     }
 }

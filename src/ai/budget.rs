@@ -4,7 +4,7 @@ use std::io;
 
 use anyhow::{Result, bail};
 
-use super::openrouter::{ChatRequest, Content, Part};
+use super::openrouter::{ChatRequest, Content, Part, is_claude};
 
 // Estimate text at three UTF-8 bytes per token to allow for Claude's newer
 // tokenizer. The 90k default leaves 10% headroom below the 100k pricing tier.
@@ -62,7 +62,7 @@ pub fn estimate(request: &ChatRequest) -> u64 {
             Part::Text { .. } => None,
         })
         .collect();
-    let reserve = if request.model.starts_with("anthropic/") { CLAUDE_IMAGE_RESERVE } else { OTHER_IMAGE_RESERVE };
+    let reserve = if is_claude(&request.model) { CLAUDE_IMAGE_RESERVE } else { OTHER_IMAGE_RESERVE };
     let text = serialized_len(request) - images.iter().map(|url| json_len(url)).sum::<u64>();
     text.div_ceil(BYTES_PER_TOKEN) + reserve * images.len() as u64 + FRAMING_RESERVE + u64::from(request.max_tokens)
 }

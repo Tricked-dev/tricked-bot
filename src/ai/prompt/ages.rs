@@ -9,7 +9,7 @@ pub(super) const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 pub(super) const GAP_MINUTES: u64 = 10;
 
 /// When the message `id` was sent, in Unix milliseconds.
-pub(super) fn sent_ms(id: Id<MessageMarker>) -> u64 {
+pub(crate) fn sent_ms(id: Id<MessageMarker>) -> u64 {
     (id.get() >> 22) + DISCORD_EPOCH_MS
 }
 
