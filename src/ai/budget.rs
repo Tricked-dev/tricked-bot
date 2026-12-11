@@ -4,17 +4,18 @@ use std::io;
 
 use anyhow::{Result, bail};
 
-use super::openrouter::{ChatRequest, Content, Part, is_claude};
+use super::openrouter::{ChatRequest, Content, Part, is_claude, is_claude_4_7_or_later};
 
-// Estimate text at three UTF-8 bytes per token to allow for Claude's newer
-// tokenizer. The 90k default leaves 10% headroom below the 100k pricing tier.
+// Estimate text at three UTF-8 bytes per token to allow for the tokenizer of
+// Claude 4.7 and later, which counts about 30% more tokens than older ones. The 90k default leaves 10% headroom below the 100k pricing tier.
 // Unusual content can exceed the estimate. Reserve framing and completion too.
 const BYTES_PER_TOKEN: u64 = 3;
 const FRAMING_RESERVE: u64 = 2048;
-// Claude 4.7+ caps each image at 4784 visual tokens. Our media pipeline also
-// limits images to 1600px and four images per request. Base64 is transport data,
-// not text fed to the tokenizer.
+// Claude 4.7 and later cap each image at 4784 visual tokens, older Claude models
+// at 1568. Our media pipeline also limits images to 1600px and four images per
+// request. Base64 is transport data, not text fed to the tokenizer.
 const CLAUDE_IMAGE_RESERVE: u64 = 4800;
+const OLDER_CLAUDE_IMAGE_RESERVE: u64 = 1600;
 const OTHER_IMAGE_RESERVE: u64 = 16_384;
 
 /// An `io::Write` that only counts, so measuring serialized size allocates nothing.
@@ -62,7 +63,11 @@ pub fn estimate(request: &ChatRequest) -> u64 {
             Part::Text { .. } => None,
         })
         .collect();
-    let reserve = if is_claude(&request.model) { CLAUDE_IMAGE_RESERVE } else { OTHER_IMAGE_RESERVE };
+    let reserve = match &request.model {
+        model if is_claude_4_7_or_later(model) => CLAUDE_IMAGE_RESERVE,
+        model if is_claude(model) => OLDER_CLAUDE_IMAGE_RESERVE,
+        _ => OTHER_IMAGE_RESERVE,
+    };
     let text = serialized_len(request) - images.iter().map(|url| json_len(url)).sum::<u64>();
     text.div_ceil(BYTES_PER_TOKEN) + reserve * images.len() as u64 + FRAMING_RESERVE + u64::from(request.max_tokens)
 }

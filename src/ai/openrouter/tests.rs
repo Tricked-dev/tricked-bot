@@ -143,3 +143,30 @@ async fn embed_rejects_errors_and_missing_vectors() {
         .route("/embeddings", post(|| async { axum::Json(json!({"error": {"message": "no such model"}})) }));
     assert!(client(app).await.embed("e", &input, 1, Duration::from_secs(5)).await.is_err());
 }
+
+#[test]
+fn only_claude_4_7_and_later_drop_the_temperature() {
+    for model in [
+        "anthropic/claude-haiku-5.5",
+        "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-opus-4.7",
+        "anthropic/claude-opus-4.8:thinking",
+        "anthropic/claude-fable-5.2",
+        "anthropic/claude-fable",
+    ] {
+        assert!(is_claude_4_7_or_later(model), "{model}");
+        assert_eq!(ChatRequest::new(model, "s", "u", 10).with_temperature(0.5).temperature, None, "{model}");
+    }
+    for model in [
+        "anthropic/claude-opus-4.6",
+        "anthropic/claude-sonnet-4.6",
+        "anthropic/claude-haiku-4.5",
+        "anthropic/claude-sonnet-4",
+        "anthropic/claude-3.5-sonnet",
+        "openai/gpt-5.5",
+    ] {
+        assert!(!is_claude_4_7_or_later(model), "{model}");
+        assert_eq!(ChatRequest::new(model, "s", "u", 10).with_temperature(0.5).temperature, Some(0.5), "{model}");
+    }
+    assert!(is_claude("anthropic/claude-haiku-4.5") && !is_claude("openai/gpt-5.5"), "every Claude caches explicitly");
+}

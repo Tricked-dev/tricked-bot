@@ -99,10 +99,10 @@ impl ChatRequest {
         Self { model: model.to_owned(), messages, max_tokens, ..Self::default() }
     }
 
-    /// Samples at `temperature`, except on Claude models, which reject sampling parameters since Claude Haiku 5.5.
+    /// Samples at `temperature`, except on Claude 4.7 and later, which reject sampling parameters.
     #[must_use]
     pub fn with_temperature(mut self, temperature: f32) -> Self {
-        self.temperature = (!is_claude(&self.model)).then_some(temperature);
+        self.temperature = (!is_claude_4_7_or_later(&self.model)).then_some(temperature);
         self
     }
 
@@ -113,9 +113,24 @@ impl ChatRequest {
     }
 }
 
-/// Whether `model` is one of Anthropic's Claude models.
+/// Whether `model` is one of Anthropic's Claude models, which all cache only at explicit `cache_control` breakpoints.
 pub fn is_claude(model: &str) -> bool {
     model.starts_with("anthropic/")
+}
+
+/// Whether `model` is Claude Opus 4.7 or a later Claude: Opus 4.8 and 5.x, Sonnet 5.x, Haiku 5.5, Fable and Mythos.
+/// These reject sampling parameters, count text with the tokenizer introduced with Opus 4.7, and take images of up to
+/// 4784 visual tokens. Opus 4.6, Sonnet 4.6, Haiku 4.5 and older do none of this. A Claude ID without a version, such
+/// as a future model's, counts as new.
+pub fn is_claude_4_7_or_later(model: &str) -> bool {
+    let Some(name) = model.strip_prefix("anthropic/") else { return false };
+    let name = name.split(':').next().unwrap_or(name);
+    name.split('-')
+        .find_map(|part| {
+            let (major, minor) = part.split_once('.').unwrap_or((part, "0"));
+            Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?))
+        })
+        .is_none_or(|version| version >= (4, 7))
 }
 
 /// Parses the outermost JSON object of a model's text, tolerating code fences or prose around it.

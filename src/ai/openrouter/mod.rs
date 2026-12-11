@@ -4,7 +4,9 @@ mod sse;
 mod wire;
 
 use self::sse::{Event, parse_event};
-pub use self::wire::{ChatRequest, Content, ImageUrl, Message, Part, Role, is_claude, no_reasoning, parse_json};
+pub use self::wire::{
+    ChatRequest, Content, ImageUrl, Message, Part, Role, is_claude, is_claude_4_7_or_later, no_reasoning, parse_json,
+};
 use self::wire::{Completion, EmbeddingRequest, Embeddings};
 use crate::config::Config;
 use anyhow::{Result, anyhow, bail};
