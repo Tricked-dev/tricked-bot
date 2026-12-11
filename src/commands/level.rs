@@ -27,7 +27,10 @@ impl Command<Bot> for Level {
         let Some(user) = db::users::get(db, id.get()).await? else {
             return Ok(Reply::new("No level yet, send some messages first.").private());
         };
-        let rank = db::users::rank(db, user.level).await?;
+        // The user was just read, so only a concurrent delete leaves them without a rank.
+        let Some(rank) = db::users::rank(db, id.get()).await? else {
+            return Ok(Reply::new("No level yet, send some messages first.").private());
+        };
         Ok(Reply::new(card(user.level, user.xp, rank)))
     }
 }

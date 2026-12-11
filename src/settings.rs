@@ -117,8 +117,6 @@ pub struct Settings {
     pub ai: bool,
     /// The channels the AI may reply in; empty for every channel.
     pub ai_channels: Vec<u64>,
-    /// XP gained per message, in percent of the usual amount.
-    pub xp_rate: u16,
 }
 
 impl Default for Settings {
@@ -130,14 +128,11 @@ impl Default for Settings {
             quizzes: true,
             ai: true,
             ai_channels: Vec::new(),
-            xp_rate: 100,
         }
     }
 }
 
 impl Settings {
-    /// The highest XP rate, in percent.
-    const MAX_XP_RATE: u16 = 1000;
     /// The most channels the AI can be limited to.
     const MAX_AI_CHANNELS: usize = 50;
 
@@ -146,18 +141,10 @@ impl Settings {
         self.ai && (self.ai_channels.is_empty() || self.ai_channels.contains(&channel.get()))
     }
 
-    /// `xp` scaled by the XP rate.
-    pub fn scale_xp(&self, xp: i32) -> i32 {
-        i32::try_from(i64::from(xp) * i64::from(self.xp_rate) / 100).unwrap_or(i32::MAX)
-    }
-
     /// Whether every value is within its range, as `/config` keeps them.
     fn check(&self) -> Result<(), String> {
         self.user_limit.check()?;
         self.channel_limit.check()?;
-        if self.xp_rate > Self::MAX_XP_RATE {
-            return Err(format!("The XP rate is 0 to {}%.", Self::MAX_XP_RATE));
-        }
         if self.ai_channels.len() > Self::MAX_AI_CHANNELS {
             return Err(format!("The AI can be limited to at most {} channels.", Self::MAX_AI_CHANNELS));
         }
@@ -170,7 +157,6 @@ choice! {
     pub enum Setting {
         UserLimit = "user-limit",
         ChannelLimit = "channel-limit",
-        XpRate = "xp-rate",
         Quizzes = "quizzes",
         Ai = "ai",
         AiChannels = "ai-channels",
@@ -191,7 +177,6 @@ impl Setting {
         match self {
             Self::UserLimit => "messages/seconds each member may send, like `10/30`",
             Self::ChannelLimit => "messages/seconds handled per channel, like `120/60`",
-            Self::XpRate => "percent of the usual XP per message, 0 to 1000",
             Self::AiChannels => "channel mentions or IDs the AI may reply in, or `all`",
             _ => "`on` or `off`",
         }
@@ -213,7 +198,6 @@ impl Setting {
         match self {
             Self::UserLimit => settings.user_limit.to_string(),
             Self::ChannelLimit => settings.channel_limit.to_string(),
-            Self::XpRate => format!("{}%", settings.xp_rate),
             Self::AiChannels if settings.ai_channels.is_empty() => "all".to_owned(),
             Self::AiChannels => settings.ai_channels.iter().map(|id| format!("<#{id}>")).collect::<Vec<_>>().join(" "),
             Self::Quizzes => on(settings.quizzes),
@@ -256,7 +240,6 @@ impl Setting {
         match self {
             Self::UserLimit => settings.user_limit = Quota::parse(value)?,
             Self::ChannelLimit => settings.channel_limit = Quota::parse(value)?,
-            Self::XpRate => settings.xp_rate = parse_rate(value)?,
             Self::AiChannels => settings.ai_channels = parse_channels(value)?,
             Self::Quizzes => toggle(&mut settings.quizzes)?,
             Self::Ai => toggle(&mut settings.ai)?,
@@ -279,14 +262,6 @@ fn parse_toggle(value: &str) -> Result<bool, String> {
         "off" | "false" | "no" | "disable" | "disabled" => Ok(false),
         _ => Err(format!("`{value}` is not `on` or `off`.")),
     }
-}
-
-fn parse_rate(value: &str) -> Result<u16, String> {
-    let rate = value.trim_end_matches('%').trim().parse().map_err(|_| format!("`{value}` is not a percentage."))?;
-    if rate > Settings::MAX_XP_RATE {
-        return Err(format!("The XP rate is 0 to {}%.", Settings::MAX_XP_RATE));
-    }
-    Ok(rate)
 }
 
 /// Channel mentions or IDs, separated by spaces or commas, or `all` for none.
@@ -379,7 +354,8 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"quizzes": false, "gags": {"zalgo": false}}"#).unwrap();
         assert!(!settings.quizzes && !settings.gags.zalgo);
         assert!(settings.gags.responders && settings.ai);
-        assert_eq!(settings.xp_rate, 100);
+        let dropped: Settings = serde_json::from_str(r#"{"xp_rate": 50}"#).unwrap();
+        assert_eq!(dropped, Settings::default(), "rows saved with the removed XP rate still load");
     }
 
     #[test]
@@ -392,10 +368,6 @@ mod tests {
             assert!(Setting::ChannelLimit.apply(&mut settings, bad).is_err(), "{bad}");
         }
         assert_eq!(settings.channel_limit, Settings::default().channel_limit);
-        Setting::XpRate.apply(&mut settings, "150%").unwrap();
-        assert_eq!(settings.scale_xp(10), 15);
-        assert!(Setting::XpRate.apply(&mut settings, "1001").is_err());
-        assert!(Setting::XpRate.apply(&mut settings, "-5").is_err());
         Setting::Zalgo.apply(&mut settings, "OFF").unwrap();
         assert!(!settings.gags.zalgo);
         assert!(Setting::Zalgo.apply(&mut settings, "maybe").is_err());
@@ -442,15 +414,15 @@ mod tests {
         let (one, two) = (Id::new(1), Id::new(2));
         let changed = store.set(&pool, one, Setting::Zalgo, "off").await.unwrap().unwrap();
         assert!(!changed.gags.zalgo);
-        assert!(store.set(&pool, one, Setting::XpRate, "9000").await.unwrap().is_err());
-        store.set(&pool, one, Setting::XpRate, "50").await.unwrap().unwrap();
+        assert!(store.set(&pool, one, Setting::UserLimit, "0/30").await.unwrap().is_err());
+        store.set(&pool, one, Setting::UserLimit, "5/60").await.unwrap().unwrap();
         assert!(store.get(Some(two)).gags.zalgo, "other servers keep the defaults");
 
         let restarted = Store::default();
         restarted.load(&pool).await.unwrap();
         let loaded = restarted.get(Some(one));
         assert!(!loaded.gags.zalgo);
-        assert_eq!(loaded.xp_rate, 50);
+        assert_eq!(loaded.user_limit, Quota { count: 5, secs: 60 });
         assert_eq!(*restarted.get(Some(two)), Settings::default());
         assert_eq!(*restarted.get(None), Settings::default());
         drop_schema(&pool, &schema).await;

@@ -106,10 +106,10 @@ mod tests {
     async fn invalid_values_are_explained_without_storing_anything() {
         let bot = test_bot();
         let cx = cx(&bot, Some(Permissions::MANAGE_GUILD));
-        let reply = bot.commands.run("config", cx, Options::new(&given("xp-rate", Some("lots")))).await.unwrap();
+        let reply = bot.commands.run("config", cx, Options::new(&given("user-limit", Some("lots")))).await.unwrap();
         assert_eq!(
             reply.content,
-            "`lots` is not a percentage.\n`xp-rate` takes percent of the usual XP per message, 0 to 1000."
+            "`lots` is not a quota: write messages/seconds, like `10/30`.\n`user-limit` takes messages/seconds each member may send, like `10/30`."
         );
         assert!(reply.private);
     }

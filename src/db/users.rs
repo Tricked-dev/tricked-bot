@@ -99,16 +99,23 @@ pub async fn all(pool: &Pool) -> Result<Vec<User>> {
     Ok(rows.iter().map(User::from).collect())
 }
 
-/// One-based leaderboard position of someone at `level`; ties share the better rank.
-pub async fn rank(pool: &Pool, level: i32) -> Result<i64> {
-    let row = pool.get().await?.query_one(r#"SELECT count(*) + 1 FROM "user" WHERE level > $1"#, &[&level]).await?;
-    Ok(row.get(0))
+/// The one-based leaderboard position of the user `me`, in the order `/leaderboard` lists: by level, then XP, then
+/// user ID.
+const RANK_OF_ME: &str = r#"(SELECT count(*) + 1 FROM "user" AS ahead
+    WHERE (ahead.level, ahead.xp) > (me.level, me.xp)
+       OR (ahead.level = me.level AND ahead.xp = me.xp AND ahead.id < me.id))"#;
+
+/// The user's position on the leaderboard, when the bot knows them.
+pub async fn rank(pool: &Pool, id: u64) -> Result<Option<i64>> {
+    let client = pool.get().await?;
+    let statement = client.prepare_cached(&format!(r#"SELECT {RANK_OF_ME} FROM "user" AS me WHERE id = $1"#)).await?;
+    Ok(client.query_opt(&statement, &[&sql_id(id)]).await?.map(|row| row.get(0)))
 }
 
 /// A user's place on the leaderboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ranked {
-    /// One-based position: by level, then XP, then who was first seen.
+    /// One-based position: by level, then XP, then user ID.
     pub rank: i64,
     pub id: i64,
     pub name: String,
@@ -124,7 +131,7 @@ impl Ranked {
 }
 
 /// `per_page` users of the leaderboard after the first `offset`, and `caller`'s place, in one query that walks the
-/// `user_leaderboard` index. The caller's place is `None` when they have no XP yet.
+/// `user_leaderboard` index. The caller's place is `None` when the bot doesn't know them yet.
 pub async fn leaderboard(
     pool: &Pool,
     offset: i64,
@@ -133,17 +140,13 @@ pub async fn leaderboard(
 ) -> Result<(Vec<Ranked>, Option<Ranked>)> {
     let client = pool.get().await?;
     let statement = client
-        .prepare_cached(
+        .prepare_cached(&format!(
             r#"SELECT true, $1 + row_number() OVER (ORDER BY level DESC, xp DESC, id), id, name, level, xp
                FROM (SELECT id, name, level, xp FROM "user" ORDER BY level DESC, xp DESC, id LIMIT $2 OFFSET $1) AS page
                UNION ALL
-               SELECT false,
-                   (SELECT count(*) + 1 FROM "user" AS ahead
-                    WHERE (ahead.level, ahead.xp) > (me.level, me.xp)
-                       OR (ahead.level = me.level AND ahead.xp = me.xp AND ahead.id < me.id)),
-                   id, name, level, xp
-               FROM "user" AS me WHERE id = $3"#,
-        )
+               SELECT false, {RANK_OF_ME}, id, name, level, xp
+               FROM "user" AS me WHERE id = $3"#
+        ))
         .await?;
     let rows = client.query(&statement, &[&offset, &per_page, &sql_id(caller)]).await?;
     let mut page = Vec::with_capacity(rows.len());
@@ -225,7 +228,8 @@ pub mod tests {
         let bob = get(&pool, 2).await.unwrap().unwrap();
         assert_ne!(level_ups, [] as [i32; 0]);
         assert_eq!(level_ups, (2..=bob.level).collect::<Vec<_>>(), "racing awards never skip or repeat a level");
-        assert_eq!((rank(&pool, bob.level).await.unwrap(), rank(&pool, 0).await.unwrap()), (1, 3));
+        let ranks = (rank(&pool, 2).await.unwrap(), rank(&pool, 1).await.unwrap(), rank(&pool, 99).await.unwrap());
+        assert_eq!(ranks, (Some(1), Some(2), None), "ranked like the leaderboard; unknown users have no rank");
         assert_eq!(all(&pool).await.unwrap().len(), 2);
 
         ensure(&pool, 3, "carol").await.unwrap();

@@ -72,6 +72,11 @@ fn init_logging() {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_env_filter(filter)
         .init();
+    // Panics go to the log with the rest, location and backtrace included, instead of only to stderr.
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::capture();
+        tracing::error!("{info}\n{backtrace}");
+    }));
 }
 
 /// Starts everything that runs beside the gateway.

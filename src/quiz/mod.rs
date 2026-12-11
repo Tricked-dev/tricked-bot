@@ -11,7 +11,7 @@ use twilight_model::{
     http::attachment::Attachment,
     id::{
         Id,
-        marker::{GuildMarker, UserMarker},
+        marker::{ChannelMarker, GuildMarker, UserMarker},
     },
     util::Timestamp,
 };
@@ -94,6 +94,12 @@ pub async fn answer(bot: &Bot, msg: &Message) -> Option<Response> {
         }
         Outcome::Solved(pending) => solved(bot, msg, pending).await,
     }
+}
+
+/// Drops the channel's pending quiz without a word, as when quizzes were switched off while it ran, so switching them
+/// back on doesn't time out its starter for a quiz nobody could answer.
+pub fn cancel(bot: &Bot, channel: Id<ChannelMarker>) {
+    lock(&bot.quizzes).remove(&channel);
 }
 
 /// Awards the solver and congratulates them.

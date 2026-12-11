@@ -34,7 +34,8 @@ pub async fn message(bot: &Arc<Bot>, msg: &Message) -> Result<()> {
         lock(&bot.reply_gate).count(msg.channel_id.get());
         tracing::info!(target: "decider", kind = "count", channel = %msg.channel_id, msg_id = %msg.id);
     }
-    let req = ai::voice::prepare(bot, msg).await?;
+    // Where the AI is off, voice messages aren't transcribed and nothing is remembered.
+    let req = if ai_allowed { ai::voice::prepare(bot, msg).await? } else { bot.snapshot(msg) };
     // A newer message from someone still waiting on a reply restarts it, whether or not it pings the bot.
     let restarted = ai_allowed && ai::reply::submit(bot, &req, false);
     let response =
@@ -42,7 +43,9 @@ pub async fn message(bot: &Arc<Bot>, msg: &Message) -> Result<()> {
     // Dispatch before sending a gag's response, so even failed sends keep the durable check.
     let answered = restarted || direct || !matches!(response, Ok(Response::Nothing));
     let ask_reply = ai_allowed && !answered && bot.ai.is_some() && bot.config.decider_reply_mode != ReplyMode::Off;
-    check::spawn(Arc::clone(bot), req, ask_reply);
+    if ai_allowed {
+        check::spawn(Arc::clone(bot), req, ask_reply);
+    }
     response?.send(bot, msg).await
 }
 

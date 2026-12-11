@@ -51,8 +51,10 @@ pub async fn handle(
         if let Some(response) = quiz::maybe_start(bot, msg).await {
             return Ok(response);
         }
+    } else {
+        quiz::cancel(bot, msg.channel_id);
     }
-    if let Some(level) = award_xp(bot, msg, settings).await? {
+    if let Some(level) = award_xp(bot, msg).await? {
         tokio::time::sleep(Duration::from_millis(random_range(3000..8000))).await;
         let congrats = format!("Congrats <@{}>! You are now level {level}!", msg.author.id);
         return Ok(Response::text(congrats).reply().mention_author());
@@ -91,15 +93,10 @@ pub async fn handle(
     Ok(Response::Nothing)
 }
 
-/// Some XP for every message, and some extra for every attachment, at the server's XP rate. Returns the new level on
-/// a level-up. With no XP to give, the author is only recorded, so nobody levels up for nothing.
-async fn award_xp(bot: &Bot, msg: &Message, settings: &Settings) -> Result<Option<i32>> {
+/// Some XP for every message, and some extra for every attachment. Returns the new level on a level-up.
+async fn award_xp(bot: &Bot, msg: &Message) -> Result<Option<i32>> {
     let xp = random_range(5..20) + (0..msg.attachments.len()).map(|_| random_range(2..7)).sum::<i32>();
-    let (author, name) = (msg.author.id.get(), &msg.author.name);
-    match settings.scale_xp(xp) {
-        0 => db::users::ensure(&bot.db, author, name).await.map(|()| None),
-        xp => db::users::award_xp(&bot.db, author, name, xp, false).await,
-    }
+    db::users::award_xp(&bot.db, msg.author.id.get(), &msg.author.name, xp, false).await
 }
 
 /// The words of `content` in a random order.

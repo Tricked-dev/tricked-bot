@@ -14,8 +14,8 @@ A simple discord bot made for my [discord](https://discord.gg/mY8zTARu4g)
 * XP and levels with a paged `/leaderboard`, plus surprise math and colour quizzes
 * Slash commands: `/level`, `/leaderboard`, `/config`, `/qalc`, `/translate` and currency conversion (`/usd`,
   `/euro`, `/yen`, `/pln`, `/cad`)
-* `/config` for server managers: rate limits, each gag, quizzes, AI replies and where they may happen, and the XP
-  rate, changed at runtime and stored per server
+* `/config` for server managers: rate limits, each gag, quizzes, AI replies and where they may happen, changed
+  at runtime and stored per server
 * Responders, `t!ratewaifu`, a rotating channel topic and a daily profile picture
 * A small web UI for editing users and memories (`WEB_PORT`)
 
