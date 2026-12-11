@@ -2,8 +2,8 @@
 
 use std::{collections::HashSet, fmt::Write as _};
 
+use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use color_eyre::{Result, eyre::eyre};
 use futures_util::future::join_all;
 use twilight_model::{
     channel::Message,
@@ -11,7 +11,7 @@ use twilight_model::{
 };
 
 use super::openrouter::{Content, ImageUrl, Part};
-use crate::ffmpeg;
+use crate::services::ffmpeg;
 
 const MAX_IMAGES: usize = 4;
 const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -35,7 +35,8 @@ pub fn image_extension(url: &str) -> Option<&'static str> {
     extension_of(reqwest::Url::parse(url).ok()?.path())
 }
 
-fn allowed_url(raw: &str) -> bool {
+/// Whether `raw` is an HTTPS URL on a known Discord, Tenor or Giphy media host.
+pub fn allowed_url(raw: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(raw) else {
         return false;
     };
@@ -55,44 +56,49 @@ fn allowed_url(raw: &str) -> bool {
 
 /// Snapshot only metadata here; downloads and decoding happen in the reply task. Returns at most [`MAX_IMAGES`].
 pub fn sources(message: &Message) -> Vec<MediaSource> {
-    let mut sources = Vec::new();
     let mut seen = HashSet::new();
-    let mut add = |url: &str, gif_video: bool| {
-        if sources.len() < MAX_IMAGES && allowed_url(url) && seen.insert(url.to_owned()) {
-            sources.push(MediaSource { url: url.to_owned(), gif_video });
-        }
-    };
-    for message in std::iter::once(message).chain(message.referenced_message.as_deref()) {
-        for attachment in &message.attachments {
-            if attachment.content_type.as_deref().is_some_and(|mime| mime.starts_with("image/"))
-                || extension_of(&attachment.filename).is_some()
-            {
-                add(&attachment.url, false);
+    candidates(message)
+        .filter(|(url, _)| allowed_url(url) && seen.insert(*url))
+        .take(MAX_IMAGES)
+        .map(|(url, gif_video)| MediaSource { url: url.to_owned(), gif_video })
+        .collect()
+}
+
+/// Every media URL of the message and the one it replies to, in order, with whether it is an animation's MP4.
+fn candidates(message: &Message) -> impl Iterator<Item = (&str, bool)> {
+    gen move {
+        for message in std::iter::once(message).chain(message.referenced_message.as_deref()) {
+            for attachment in &message.attachments {
+                if attachment.content_type.as_deref().is_some_and(|mime| mime.starts_with("image/"))
+                    || extension_of(&attachment.filename).is_some()
+                {
+                    yield (attachment.url.as_str(), false);
+                }
             }
-        }
-        for word in message.content.split_whitespace() {
-            let raw = word.trim_matches(['<', '>', '(', ')']);
-            if image_extension(raw).is_some() {
-                add(raw, false);
+            for word in message.content.split_whitespace() {
+                let raw = word.trim_matches(['<', '>', '(', ')']);
+                if image_extension(raw).is_some() {
+                    yield (raw, false);
+                }
             }
-        }
-        for embed in &message.embeds {
-            // Discord's GIF picker can represent an animation as an MP4 preview.
-            if embed.kind == "gifv"
-                && let Some(video) = &embed.video
-                && let Some(url) = video.proxy_url.as_deref().or(video.url.as_deref()).filter(|url| allowed_url(url))
-            {
-                add(url, true);
-                continue;
-            }
-            if let Some(image) = &embed.image {
-                add(image.proxy_url.as_deref().unwrap_or(&image.url), false);
-            } else if let Some(thumbnail) = &embed.thumbnail {
-                add(thumbnail.proxy_url.as_deref().unwrap_or(&thumbnail.url), false);
+            for embed in &message.embeds {
+                // Discord's GIF picker can represent an animation as an MP4 preview.
+                if embed.kind == "gifv"
+                    && let Some(video) = &embed.video
+                    && let Some(url) =
+                        video.proxy_url.as_deref().or(video.url.as_deref()).filter(|url| allowed_url(url))
+                {
+                    yield (url, true);
+                    continue;
+                }
+                if let Some(image) = &embed.image {
+                    yield (image.proxy_url.as_deref().unwrap_or(&image.url), false);
+                } else if let Some(thumbnail) = &embed.thumbnail {
+                    yield (thumbnail.proxy_url.as_deref().unwrap_or(&thumbnail.url), false);
+                }
             }
         }
     }
-    sources
 }
 
 fn format(bytes: &[u8], gif_video: bool) -> Result<&'static str> {
@@ -107,7 +113,7 @@ fn format(bytes: &[u8], gif_video: bool) -> Result<&'static str> {
     } else if gif_video && bytes.get(4..8) == Some(b"ftyp") {
         Ok("mov")
     } else {
-        Err(eyre!("unsupported image format"))
+        Err(anyhow!("unsupported image format"))
     }
 }
 
@@ -131,27 +137,36 @@ async fn first_frame(bytes: Vec<u8>, gif_video: bool) -> Result<Vec<u8>> {
     )
     .await?;
     if !png.starts_with(PNG_MAGIC) {
-        return Err(eyre!("could not decode image's first frame"));
+        return Err(anyhow!("could not decode image's first frame"));
     }
     Ok(png)
 }
 
 async fn download(client: &reqwest::Client, source: &MediaSource) -> Result<Vec<u8>> {
     if !allowed_url(&source.url) {
-        return Err(eyre!("unsupported image host"));
+        return Err(anyhow!("unsupported image host"));
     }
-    let mut response = client.get(&source.url).send().await?.error_for_status()?;
-    if response.content_length().is_some_and(|size| size > MAX_BYTES as u64) {
-        return Err(eyre!("image exceeds 10 MiB limit"));
+    let response = client.get(&source.url).send().await?.error_for_status()?;
+    first_frame(read_capped(response, MAX_BYTES).await?, source.gif_video).await
+}
+
+/// The non-empty body of `response`, failing past `limit` bytes even without a Content-Length.
+pub async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let too_big = || anyhow!("download exceeds {} MiB limit", limit >> 20);
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(too_big());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > MAX_BYTES {
-            return Err(eyre!("image exceeds 10 MiB limit"));
+        if bytes.len() + chunk.len() > limit {
+            return Err(too_big());
         }
         bytes.extend_from_slice(&chunk);
     }
-    first_frame(bytes, source.gif_video).await
+    if bytes.is_empty() {
+        return Err(anyhow!("empty download"));
+    }
+    Ok(bytes)
 }
 
 /// The user turn `text` as model input, plus first frames of the images in `sources`.
@@ -189,7 +204,7 @@ mod tests {
     use serde_json::json;
 
     fn message() -> Message {
-        crate::bot::tests::message(42, 3, "alice", "")
+        crate::testing::message(42, 3, "alice", "")
     }
 
     #[test]

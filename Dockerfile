@@ -1,5 +1,8 @@
 FROM lukemathwalker/cargo-chef:latest-rust-1.99.1-slim-trixie AS chef
 WORKDIR /tricked-bot
+# The pinned nightly from rust-toolchain.toml, installed once so every stage builds with it.
+COPY rust-toolchain.toml .
+RUN rustup toolchain install
 
 FROM chef AS planner
 COPY . .
@@ -16,7 +19,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --bin tricked-bot && \
     cp target/release/tricked-bot /usr/local/bin/tricked-bot
 
-# Templates and migrations are compiled in; only the tools the bot shells out to are needed at runtime.
+# Templates, prompts and migrations are compiled in; only the tools the bot shells out to are needed at runtime.
 FROM debian:trixie-slim AS runtime
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \

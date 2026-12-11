@@ -1,5 +1,6 @@
 //! Extracts lasting facts about an author from their message into per-user memories.
 
+use crate::sync::lock;
 use std::{
     collections::HashMap,
     fmt::Write as _,
@@ -7,15 +8,12 @@ use std::{
     time::Duration,
 };
 
-use color_eyre::{Result, eyre::eyre};
+use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::json;
 use twilight_model::id::{Id, marker::MessageMarker};
 
-use super::{
-    AiRequest,
-    openrouter::{ChatRequest, Message, Role},
-};
+use super::{AiRequest, openrouter::ChatRequest};
 use crate::{ai::prompt::defanged, bot::Bot, db, decider::questions};
 
 #[derive(Debug, Deserialize)]
@@ -52,16 +50,6 @@ fn memory_input(author: &str, req: &AiRequest, existing: &str) -> String {
     input
 }
 
-/// Parses the outermost JSON object, tolerating code fences or prose around it.
-fn parse_response(text: &str) -> Result<MemoryCreationResponse> {
-    let start = text.find('{').ok_or_else(|| eyre!("Memory response contains no JSON object"))?;
-    let end = text
-        .rfind('}')
-        .filter(|end| *end >= start)
-        .ok_or_else(|| eyre!("Memory response contains no complete JSON object"))?;
-    serde_json::from_str(&text[start..=end]).map_err(|e| eyre!("Failed to parse memory JSON: {e}"))
-}
-
 /// Each author retains its high-water mark for the process lifetime. Keeping it with the write lock prevents a
 /// delayed decider result from reverting newer facts.
 #[derive(Debug, Default)]
@@ -81,7 +69,7 @@ pub struct AuthorLocks(Mutex<HashMap<u64, Arc<tokio::sync::Mutex<AuthorWriteStat
 
 impl AuthorLocks {
     pub fn get(&self, author: u64) -> Arc<tokio::sync::Mutex<AuthorWriteState>> {
-        Arc::clone(self.0.lock().unwrap().entry(author).or_default())
+        Arc::clone(lock(&self.0).entry(author).or_default())
     }
 }
 
@@ -102,22 +90,16 @@ pub async fn write_for_author(bot: Arc<Bot>, req: AiRequest) {
 }
 
 async fn write(bot: &Bot, req: &AiRequest) -> Result<usize> {
-    let ai = bot.ai.as_ref().ok_or_else(|| eyre!("OpenRouter API key not configured"))?;
+    let ai = bot.ai()?;
     let author = req.user_id.get();
-    db::ensure_user(&bot.db, author, &req.user_name).await?;
-    let (user, memories) = tokio::try_join!(db::user(&bot.db, author), db::memories(&bot.db, author))?;
-    let user = user.ok_or_else(|| eyre!("author disappeared"))?;
+    db::users::ensure(&bot.db, author, &req.user_name).await?;
+    let (user, memories) = tokio::try_join!(db::users::get(&bot.db, author), db::memories::of_user(&bot.db, author))?;
+    let user = user.ok_or_else(|| anyhow!("author disappeared"))?;
     let existing: Vec<_> = memories.into_iter().map(|m| json!({"key": m.key, "content": m.content})).collect();
     let input = memory_input(&user.name, req, &serde_json::Value::from(existing).to_string());
-    let request = ChatRequest {
-        model: bot.config.openrouter_memory_model.clone(),
-        messages: vec![Message::new(Role::System, SYSTEM), Message::new(Role::User, input)],
-        max_tokens: 1024,
-        response_format: Some(json!({ "type": "json_object" })),
-        reasoning: Some(json!({ "effort": "none" })),
-        ..Default::default()
-    };
-    let response = parse_response(&ai.complete(&request, Duration::from_secs(120)).await?)?;
+    let request = ChatRequest::new(&bot.config.openrouter_memory_model, SYSTEM, input, 1024)
+        .with_reasoning(json!({ "effort": "none" }));
+    let response: MemoryCreationResponse = ai.complete_json(request, Duration::from_secs(120)).await?;
     // Names are exact: the model must not write memories about other people in the conversation.
     let own: Vec<_> = response
         .memories
@@ -132,7 +114,7 @@ async fn write(bot: &Bot, req: &AiRequest) -> Result<usize> {
             "Ignoring memories for another author"
         );
     }
-    db::upsert_memories(&bot.db, author, &own).await?;
+    db::memories::upsert(&bot.db, author, &own).await?;
     Ok(own.len())
 }
 
@@ -186,12 +168,5 @@ mod tests {
         assert!(state.is_stale(Id::new(200)));
         assert!(!state.is_stale(Id::new(201)));
         assert!(!locks.get(987_655).lock().await.is_stale(Id::new(100)));
-    }
-
-    #[test]
-    fn malformed_response_is_an_error_not_a_panic() {
-        assert!(parse_response("} malformed {").is_err());
-        assert!(parse_response("no JSON").is_err());
-        assert!(parse_response("```json\n{\"memories\": []}\n```").is_ok());
     }
 }

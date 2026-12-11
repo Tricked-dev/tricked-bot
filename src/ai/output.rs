@@ -72,7 +72,7 @@ pub fn directives(reply: &str) -> Directives {
 
 /// The reply without its directive lines, including one that is still streaming in.
 fn without_directives(text: &str) -> String {
-    text.lines().filter(|line| !is_directive_line(line)).collect::<Vec<_>>().join("\n")
+    text.lines().filter(|line| !is_directive_line(line)).intersperse("\n").collect()
 }
 
 /// Turns the accumulated model output into the text to show, or `None` while there is nothing presentable.
@@ -118,8 +118,8 @@ fn strip_self_label(line: &str) -> Option<&str> {
 fn strip_self_labels(text: &str) -> String {
     text.lines()
         .map(|line| strip_self_label(line).unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .intersperse("\n")
+        .collect::<String>()
         .replace(" — ", ", ")
         .replace("— ", ", ")
         .replace(" —", ", ")

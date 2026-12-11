@@ -11,8 +11,11 @@ A simple discord bot made for my [discord](https://discord.gg/mY8zTARu4g)
 * Incoming recorded voice messages are transcribed once and saved; the Trickster can add a separate spoken punchline
   or send a voice-only reply when delivery fits the moment
 * Unprompted Community Notes on confidently wrong claims, and rulings or polls when an argument drags on
-* XP and levels, plus surprise math and colour quizzes
-* Slash commands: `/level`, `/qalc`, `/translate` and currency conversion (`/usd`, `/euro`, `/yen`, `/pln`, `/cad`)
+* XP and levels with a paged `/leaderboard`, plus surprise math and colour quizzes
+* Slash commands: `/level`, `/leaderboard`, `/config`, `/qalc`, `/translate` and currency conversion (`/usd`,
+  `/euro`, `/yen`, `/pln`, `/cad`)
+* `/config` for server managers: rate limits, each gag, quizzes, AI replies and where they may happen, changed
+  at runtime and stored per server
 * Responders, `t!ratewaifu`, a rotating channel topic and a daily profile picture
 * A small web UI for editing users and memories (`WEB_PORT`)
 
@@ -36,9 +39,7 @@ Native incoming voice messages are limited to 8 MiB and two minutes. A PostgreSQ
 before any speech API call, so duplicate events and restarts reuse saved results, even if the selected model changes.
 Failed or interrupted claims do not automatically retry and rebill; they remain available for manual review. Generated
 speech text is saved directly without STT. Outgoing speech is limited to 600 characters and 60 seconds. Clips use FFmpeg's
-single-threaded conversion; no local speech model is required. The opt-in `live_haiku_voice_choices` and
-`live_selected_speech_models_round_trip_native_audio` tests exercise the configured APIs on synthetic content without
-posting messages to Discord.
+single-threaded conversion; no local speech model is required.
 
 ```sh
 nix run                # or: docker compose up
@@ -88,6 +89,57 @@ scheduled, rather than that the follow-up worker is disabled.
 * [twilight](https://github.com/twilight-rs/twilight) for Discord, PostgreSQL for storage
 * OpenRouter for chat models and memory embeddings (`OPENROUTER_EMBEDDING_MODEL`), and a separate decision model
   for memory recall and reply gating
+* Rust nightly, pinned in `rust-toolchain.toml`; the Nix flake and Docker image build with the same toolchain
+
+## Development
+
+```sh
+nix develop            # the pinned nightly with clippy, rustfmt and rust-analyzer, ffmpeg, qalc and PostgreSQL
+cargo clippy --all-targets
+cargo test
+TEST_DATABASE_URL=postgres://… cargo test -- --ignored   # storage tests; each makes and drops its own schema
+```
+
+The code is laid out by what it handles:
+
+| Path | What it holds |
+| --- | --- |
+| `src/framework/` | The slash-command framework, built as the crate's library |
+| `src/commands/` | One file per slash command |
+| `src/events/` | Gateway events: server messages, DMs, edits and deletes, polls, typing |
+| `src/gags/` | Responders, dad jokes, `t!ratewaifu`, topics, nicknames, zalgo |
+| `src/quiz/` | Math and colour quizzes |
+| `src/ai/`, `src/decider/` | The Trickster and the decision model behind it |
+| `src/db/` | One module of queries per table |
+| `src/settings.rs` | Per-server `/config` settings and their cache |
+| `src/services/` | qalc, exchange rates, ffmpeg, the daily profile picture |
+| `src/web/` | The memory manager |
+
+A slash command is a type whose fields are its options. The doc comments become Discord's descriptions, the
+field types the option kinds, and `Option` fields are optional:
+
+```rust
+command! {
+    /// Show someone's level
+    pub struct Level as "level" {
+        /// The user to show the level of
+        user: Option<Id<UserMarker>>,
+    }
+}
+
+impl Command<Bot> for Level {
+    async fn run(self, cx: Ctx<'_, Bot>) -> Result<Reply, CommandError> {
+        // …
+    }
+}
+```
+
+Add its `Entry::of::<Level>()` to `commands::registry()`. The registry checks every command against Discord's
+naming and length rules at startup, and anything that fails is answered privately.
+
+`requires MANAGE_GUILD` after the name limits a command to members with those permissions: Discord hides it from
+everyone else and the registry refuses it to them. `choice!` declares an enum whose variants are a text option's
+choices, as `/config` does for its settings.
 
 ## License
 

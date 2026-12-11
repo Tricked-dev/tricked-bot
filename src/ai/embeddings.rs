@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use color_eyre::Result;
+use anyhow::Result;
 use deadpool_postgres::Pool;
 
 use super::openrouter::OpenRouter;
@@ -30,13 +30,13 @@ fn text(memory: &Memory) -> String {
 async fn embed_pending(db: &Pool, ai: &OpenRouter, model: &str) -> Result<u64> {
     let mut stored = 0;
     loop {
-        let pending = db::unembedded_memories(db, model, BATCH).await?;
+        let pending = db::memories::unembedded(db, model, BATCH).await?;
         if pending.is_empty() {
             return Ok(stored);
         }
         let texts: Vec<_> = pending.iter().map(text).collect();
         let embeddings = ai.embed(model, &texts, DIMENSIONS, Duration::from_secs(60)).await?;
-        let batch = db::store_embeddings(db, model, &pending, &embeddings).await?;
+        let batch = db::memories::store_embeddings(db, model, &pending, &embeddings).await?;
         stored += batch;
         // A batch lost entirely to concurrent edits is retried on the next sweep instead of spinning here.
         if pending.len() < BATCH || batch == 0 {
@@ -45,22 +45,15 @@ async fn embed_pending(db: &Pool, ai: &OpenRouter, model: &str) -> Result<u64> {
     }
 }
 
-/// One periodic worker covers existing rows, model writes, web edits and embedding model changes.
+/// Embeds new and changed memories every 30 seconds. One periodic worker covers existing rows, model writes, web
+/// edits and embedding model changes.
 pub fn spawn(bot: Arc<Bot>) {
     let Some(ai) = client(&bot).cloned() else { return };
-    tokio::spawn(async move {
-        let model = &bot.config.openrouter_embedding_model;
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            match embed_pending(&bot.db, &ai, model).await {
-                Ok(0) => {}
-                Ok(stored) => tracing::info!(kind = "memory_embeddings", stored, "Embedded memories"),
-                Err(error) => {
-                    tracing::warn!(kind = "memory_embeddings", %error, "Embedding deferred until next sweep");
-                }
-            }
+    super::spawn_every(Duration::from_secs(30), (bot, ai), |(bot, ai)| async move {
+        match embed_pending(&bot.db, &ai, &bot.config.openrouter_embedding_model).await {
+            Ok(0) => {}
+            Ok(stored) => tracing::info!(kind = "memory_embeddings", stored, "Embedded memories"),
+            Err(error) => tracing::warn!(kind = "memory_embeddings", %error, "Embedding deferred until next sweep"),
         }
     });
 }
