@@ -19,15 +19,15 @@ macro_rules! currency_commands {
                 }
             }
 
-            impl Command<Bot> for $command {
-                fn run(self, cx: Ctx<'_, Bot>) -> impl Future<Output = Result<Reply, CommandError>> + Send {
-                    std::future::ready(Ok(convert(cx.state, self.amount, $currency)))
+            impl Command for $command {
+                fn run(self, cx: Ctx<'_>) -> impl Future<Output = Result<Reply, CommandError>> + Send {
+                    std::future::ready(Ok(convert(cx.bot, self.amount, $currency)))
                 }
             }
         )*
 
         /// The entries of every currency command.
-        pub fn entries() -> [Entry<Bot>; 5] {
+        pub fn entries() -> [Entry; 5] {
             [$(Entry::of::<$command>()),*]
         }
     };

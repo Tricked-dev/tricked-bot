@@ -12,6 +12,7 @@ mod config;
 mod db;
 mod decider;
 mod events;
+mod framework;
 mod gags;
 mod gateway;
 mod levels;
@@ -31,8 +32,6 @@ use anyhow::Result;
 use clap::Parser as _;
 use twilight_http::Client as HttpClient;
 use twilight_model::channel::message::AllowedMentions;
-
-use tricked_bot::{choice, command, framework};
 
 use crate::{bot::Bot, config::Config};
 

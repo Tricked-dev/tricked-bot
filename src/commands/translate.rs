@@ -3,7 +3,6 @@
 use anyhow::Result;
 
 use crate::{
-    bot::Bot,
     command,
     framework::{Command, CommandError, Ctx, Reply},
 };
@@ -22,9 +21,9 @@ command! {
     }
 }
 
-impl Command<Bot> for Translate {
-    async fn run(self, cx: Ctx<'_, Bot>) -> Result<Reply, CommandError> {
-        let translated = translate(&cx.state.web, &self.from, &self.to, &self.text).await?;
+impl Command for Translate {
+    async fn run(self, cx: Ctx<'_>) -> Result<Reply, CommandError> {
+        let translated = translate(&cx.bot.web, &self.from, &self.to, &self.text).await?;
         Ok(Reply::new(card(&self, &translated)))
     }
 }

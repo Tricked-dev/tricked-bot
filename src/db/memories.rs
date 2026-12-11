@@ -4,7 +4,7 @@ use anyhow::Result;
 use deadpool_postgres::Pool;
 use tokio_postgres::{Row, types::ToSql};
 
-use super::{sql_count, sql_id};
+use super::{execute, query, query_opt, sql_count, sql_id};
 
 const COLUMNS: &str = "id, user_id, key, content";
 
@@ -25,31 +25,30 @@ impl From<&Row> for Memory {
 
 /// The user's memories, oldest first.
 pub async fn of_user(pool: &Pool, user_id: u64) -> Result<Vec<Memory>> {
-    let client = pool.get().await?;
-    let statement =
-        client.prepare_cached(&format!("SELECT {COLUMNS} FROM memory WHERE user_id = $1 ORDER BY id")).await?;
-    let rows = client.query(&statement, &[&sql_id(user_id)]).await?;
-    Ok(rows.iter().map(Memory::from).collect())
+    let sql = format!("SELECT {COLUMNS} FROM memory WHERE user_id = $1 ORDER BY id");
+    Ok(query(pool, &sql, &[&sql_id(user_id)]).await?.iter().map(Memory::from).collect())
 }
 
 /// Every memory, by user and age.
 pub async fn all(pool: &Pool) -> Result<Vec<Memory>> {
-    let rows = pool.get().await?.query(&format!("SELECT {COLUMNS} FROM memory ORDER BY user_id, id"), &[]).await?;
+    let rows = query(pool, &format!("SELECT {COLUMNS} FROM memory ORDER BY user_id, id"), &[]).await?;
     Ok(rows.iter().map(Memory::from).collect())
 }
 
 /// The memory with `id`.
 pub async fn get(pool: &Pool, id: i64) -> Result<Option<Memory>> {
-    let row = pool.get().await?.query_opt(&format!("SELECT {COLUMNS} FROM memory WHERE id = $1"), &[&id]).await?;
+    let row = query_opt(pool, &format!("SELECT {COLUMNS} FROM memory WHERE id = $1"), &[&id]).await?;
     Ok(row.as_ref().map(Memory::from))
 }
 
 /// Adds a memory.
 pub async fn create(pool: &Pool, user_id: u64, key: &str, content: &str) -> Result<()> {
-    pool.get()
-        .await?
-        .execute("INSERT INTO memory (user_id, key, content) VALUES ($1, $2, $3)", &[&sql_id(user_id), &key, &content])
-        .await?;
+    execute(
+        pool,
+        "INSERT INTO memory (user_id, key, content) VALUES ($1, $2, $3)",
+        &[&sql_id(user_id), &key, &content],
+    )
+    .await?;
     Ok(())
 }
 
@@ -74,49 +73,38 @@ pub async fn upsert(pool: &Pool, user_id: u64, memories: &[(&str, &str)]) -> Res
 
 /// Returns the owner of the updated memory, or `None` when it doesn't exist. The memory is re-embedded later.
 pub async fn update(pool: &Pool, id: i64, key: &str, content: &str) -> Result<Option<i64>> {
-    let row = pool
-        .get()
-        .await?
-        .query_opt(
-            "UPDATE memory SET key = $1, content = $2, embedding = NULL, embedding_model = NULL
-             WHERE id = $3 RETURNING user_id",
-            &[&key, &content, &id],
-        )
-        .await?;
+    let row = query_opt(
+        pool,
+        "UPDATE memory SET key = $1, content = $2, embedding = NULL, embedding_model = NULL WHERE id = $3 RETURNING user_id",
+        &[&key, &content, &id],
+    )
+    .await?;
     Ok(row.map(|row| row.get(0)))
 }
 
 /// Returns the owner of the deleted memory, or `None` when it doesn't exist.
 pub async fn delete(pool: &Pool, id: i64) -> Result<Option<i64>> {
-    let row = pool.get().await?.query_opt("DELETE FROM memory WHERE id = $1 RETURNING user_id", &[&id]).await?;
+    let row = query_opt(pool, "DELETE FROM memory WHERE id = $1 RETURNING user_id", &[&id]).await?;
     Ok(row.map(|row| row.get(0)))
 }
 
 /// `(memory id, embedding)` for each of the user's memories embedded by `model`.
 pub async fn embeddings(pool: &Pool, user_id: u64, model: &str) -> Result<Vec<(i64, Vec<f32>)>> {
-    let client = pool.get().await?;
-    let statement = client
-        .prepare_cached(
-            "SELECT id, embedding FROM memory WHERE user_id = $1 AND embedding_model = $2 AND embedding IS NOT NULL",
-        )
-        .await?;
-    let rows = client.query(&statement, &[&sql_id(user_id), &model]).await?;
+    let rows = query(
+        pool,
+        "SELECT id, embedding FROM memory WHERE user_id = $1 AND embedding_model = $2 AND embedding IS NOT NULL",
+        &[&sql_id(user_id), &model],
+    )
+    .await?;
     Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
 /// Up to `limit` memories of any user that have no embedding from `model`, oldest first.
 pub async fn unembedded(pool: &Pool, model: &str, limit: usize) -> Result<Vec<Memory>> {
-    let rows = pool
-        .get()
-        .await?
-        .query(
-            &format!(
-                "SELECT {COLUMNS} FROM memory
-                 WHERE embedding IS NULL OR embedding_model IS DISTINCT FROM $1 ORDER BY id LIMIT $2"
-            ),
-            &[&model, &sql_count(limit)?],
-        )
-        .await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM memory WHERE embedding IS NULL OR embedding_model IS DISTINCT FROM $1 ORDER BY id LIMIT $2"
+    );
+    let rows = query(pool, &sql, &[&model, &sql_count(limit)?]).await?;
     Ok(rows.iter().map(Memory::from).collect())
 }
 
@@ -139,11 +127,8 @@ pub async fn store_embeddings(pool: &Pool, model: &str, memories: &[Memory], emb
 
 /// Users with more than `limit` memories.
 pub async fn users_over_limit(pool: &Pool, limit: usize) -> Result<Vec<u64>> {
-    let rows = pool
-        .get()
-        .await?
-        .query("SELECT user_id FROM memory GROUP BY user_id HAVING count(*) > $1", &[&sql_count(limit)?])
-        .await?;
+    let rows =
+        query(pool, "SELECT user_id FROM memory GROUP BY user_id HAVING count(*) > $1", &[&sql_count(limit)?]).await?;
     Ok(rows.iter().map(|row| row.get::<_, i64>(0).cast_unsigned()).collect())
 }
 

@@ -71,7 +71,7 @@ pub struct Config {
     /// Channels whose topic is occasionally replaced with a recent message.
     #[arg(long, env, value_delimiter = ',')]
     pub rename_channels: Vec<u64>,
-    /// Other bots whose server messages are handled like a member's, within [`crate::bot::BOT_LIMIT`].
+    /// Other bots whose server messages are handled like a member's, within [`crate::limits::BOT_LIMIT`].
     #[arg(long, env, value_delimiter = ',')]
     pub allowed_bots: Vec<u64>,
     #[arg(short, long, env, default_value = "I am tricked bot!")]

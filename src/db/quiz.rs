@@ -3,17 +3,17 @@
 use anyhow::Result;
 use deadpool_postgres::Pool;
 
+use super::execute;
+
 /// Stores a newly generated question. Returns `false` when it was asked before.
 pub async fn remember(pool: &Pool, question: &str, answer: f64) -> Result<bool> {
-    let inserted = pool
-        .get()
-        .await?
-        .execute(
-            "INSERT INTO math_question (question, answer)
-             SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM math_question WHERE question = $1)",
-            &[&question, &answer],
-        )
-        .await?;
+    let inserted = execute(
+        pool,
+        "INSERT INTO math_question (question, answer)
+         SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM math_question WHERE question = $1)",
+        &[&question, &answer],
+    )
+    .await?;
     Ok(inserted == 1)
 }
 

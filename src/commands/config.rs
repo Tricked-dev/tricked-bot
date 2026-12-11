@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 
 use crate::{
-    bot::Bot,
     command,
     framework::{Command, CommandError, Ctx, Limits, Reply},
     settings::{Setting, Settings},
@@ -19,17 +18,17 @@ command! {
     }
 }
 
-impl Command<Bot> for Config {
-    async fn run(self, cx: Ctx<'_, Bot>) -> Result<Reply, CommandError> {
+impl Command for Config {
+    async fn run(self, cx: Ctx<'_>) -> Result<Reply, CommandError> {
         let Some(guild) = cx.guild else {
             return Ok(Reply::new("Settings belong to a server; use this command in one.").private());
         };
-        let settings = &cx.state.settings;
+        let settings = &cx.bot.settings;
         let reply = match (self.setting, self.value) {
             (None, None) => list(&settings.get(Some(guild))),
             (None, Some(_)) => "Pick the setting to change.".to_owned(),
             (Some(setting), None) => describe(setting, &settings.get(Some(guild))),
-            (Some(setting), Some(value)) => match settings.set(&cx.state.db, guild, setting, &value).await? {
+            (Some(setting), Some(value)) => match settings.set(&cx.bot.db, guild, setting, &value).await? {
                 Ok(changed) => format!("Changed. {}", describe(setting, &changed)),
                 Err(reason) => format!("{reason}\n`{}` takes {}.", setting.name(), setting.help()),
             },
@@ -64,13 +63,14 @@ mod tests {
 
     use super::*;
     use crate::{
+        bot::Bot,
         db::tests::{drop_schema, scratch_pool},
         framework::Options,
         testing::{bot_with, test_bot},
     };
 
-    fn cx(bot: &Bot, permissions: Option<Permissions>) -> Ctx<'_, Bot> {
-        Ctx { state: bot, author: Some(Id::new(2)), channel: Some(Id::new(3)), guild: Some(Id::new(1)), permissions }
+    fn cx(bot: &Bot, permissions: Option<Permissions>) -> Ctx<'_> {
+        Ctx { bot, author: Some(Id::new(2)), guild: Some(Id::new(1)), permissions }
     }
 
     fn given(setting: &str, value: Option<&str>) -> Vec<CommandDataOption> {

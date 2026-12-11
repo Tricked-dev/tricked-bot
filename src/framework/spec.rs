@@ -17,16 +17,12 @@ pub const fn doc(text: &'static str) -> &'static str {
     text.trim_ascii()
 }
 
-/// The limits an option's value is held to, by Discord and again when it is read.
+/// The limits Discord holds an option's value to: numbers for number options, characters for text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
-    /// The least a number may be.
     pub min_value: Option<f64>,
-    /// The most a number may be.
     pub max_value: Option<f64>,
-    /// The fewest characters text may have.
     pub min_length: Option<u16>,
-    /// The most characters text may have.
     pub max_length: Option<u16>,
 }
 
@@ -50,15 +46,10 @@ impl Limits {
 /// One option of a command.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OptionSpec {
-    /// The kind of value it holds.
     pub kind: CommandOptionType,
-    /// Its name, as a user types it.
     pub name: &'static str,
-    /// What Discord shows under it.
     pub description: &'static str,
-    /// Whether it must be given.
     pub required: bool,
-    /// What its value is held to.
     pub limits: Limits,
     /// The only values text may take; empty for any.
     pub choices: &'static [&'static str],
@@ -117,23 +108,15 @@ impl OptionSpec {
 /// A slash command as Discord is told of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CommandSpec {
-    /// What a user types after `/`.
     pub name: &'static str,
-    /// What Discord shows beside it.
     pub description: &'static str,
-    /// Its options, in the order of the command's fields.
+    /// In the order of the command's fields.
     pub options: &'static [OptionSpec],
     /// What a member needs to see and use it. Discord hides it from others, and it is checked again when used.
     pub permissions: Option<Permissions>,
 }
 
 impl CommandSpec {
-    /// The option named `name`.
-    #[must_use]
-    pub fn option(&self, name: &str) -> Option<&'static OptionSpec> {
-        self.options.iter().find(|option| option.name == name)
-    }
-
     /// The command in the shape Discord registers. Required options come first, as Discord demands.
     #[must_use]
     pub fn discord(&self) -> DiscordCommand {

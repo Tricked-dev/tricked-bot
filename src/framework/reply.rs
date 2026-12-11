@@ -42,18 +42,6 @@ impl Reply {
     }
 }
 
-impl From<String> for Reply {
-    fn from(content: String) -> Self {
-        Self::new(content)
-    }
-}
-
-impl From<&str> for Reply {
-    fn from(content: &str) -> Self {
-        Self::new(content)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -40,7 +40,7 @@ pub struct Bot {
     pub cache: Cache,
     pub db: Pool,
     /// The slash commands.
-    pub commands: Registry<Self>,
+    pub commands: Registry,
     /// Each server's `/config` settings.
     pub settings: Store,
     /// General-purpose HTTP client with a shared connection pool.
@@ -99,7 +99,7 @@ impl Bot {
                 .resource_types(ResourceType::MESSAGE | ResourceType::MEMBER | ResourceType::USER)
                 .build(),
             db,
-            commands: commands::registry()?,
+            commands: commands::registry(),
             settings: Store::default(),
             web,
             media,

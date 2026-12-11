@@ -6,7 +6,7 @@
 /// type says what kind of option it is ([`Param`](crate::framework::Param)); an `Option` is optional. `where`
 /// holds an option to [`Limits`](crate::framework::Limits). `requires` names the
 /// [`Permissions`](twilight_model::guild::Permissions) a member needs: Discord hides the command from everyone else,
-/// and the registry refuses it to them. The behaviour is a separate [`Command`](crate::framework::Command)
+/// and it is refused to them when used. The behaviour is a separate [`Command`](crate::framework::Command)
 /// implementation.
 ///
 /// ```ignore
@@ -65,9 +65,7 @@ macro_rules! command {
                 options: &$crate::framework::Options<'_>,
             ) -> Result<Self, $crate::framework::ParamError> {
                 Ok(Self {
-                    $($field: options.take::<$type>(
-                        Self::SPEC.option(stringify!($field)).ok_or($crate::framework::ParamError::Missing(stringify!($field)))?,
-                    )?,)*
+                    $($field: options.take::<$type>(stringify!($field))?,)*
                 })
             }
         }

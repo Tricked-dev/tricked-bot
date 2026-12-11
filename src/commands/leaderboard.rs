@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 
 use crate::{
-    bot::Bot,
     command,
     db::{self, users::Ranked},
     framework::{Command, CommandError, Ctx, Limits, Reply},
@@ -20,11 +19,12 @@ command! {
     }
 }
 
-impl Command<Bot> for Leaderboard {
-    async fn run(self, cx: Ctx<'_, Bot>) -> Result<Reply, CommandError> {
-        let page = self.page.unwrap_or(1);
+impl Command for Leaderboard {
+    async fn run(self, cx: Ctx<'_>) -> Result<Reply, CommandError> {
+        // Discord holds the page to its limits, but an outdated registration might not; OFFSET refuses negatives.
+        let page = self.page.unwrap_or(1).max(1);
         let caller = cx.author()?;
-        let (ranked, own) = db::users::leaderboard(&cx.state.db, (page - 1) * PER_PAGE, PER_PAGE, caller.get()).await?;
+        let (ranked, own) = db::users::leaderboard(&cx.bot.db, (page - 1) * PER_PAGE, PER_PAGE, caller.get()).await?;
         if ranked.is_empty() {
             return Ok(Reply::new(format!("Nobody is on page {page} yet.")).private());
         }
@@ -61,11 +61,12 @@ mod tests {
 
     use super::*;
     use crate::{
+        bot::Bot,
         db::{
             tests::{drop_schema, scratch_pool},
             users::tests::add,
         },
-        framework::{Options, ParamError},
+        framework::Options,
         testing::bot_with,
     };
 
@@ -84,16 +85,8 @@ mod tests {
         assert!(!render(1, &page, None).contains("You:"));
     }
 
-    fn cx(bot: &Bot, author: u64) -> Ctx<'_, Bot> {
-        Ctx { state: bot, author: Some(Id::new(author)), channel: None, guild: Some(Id::new(1)), permissions: None }
-    }
-
-    #[tokio::test]
-    async fn pages_out_of_range_are_refused_before_the_database() {
-        let bot = crate::testing::test_bot();
-        let given = [CommandDataOption { name: "page".into(), value: CommandOptionValue::Integer(0) }];
-        let error = bot.commands.run("leaderboard", cx(&bot, 1), Options::new(&given)).await.unwrap_err();
-        std::assert_matches!(error, CommandError::Param(ParamError::TooSmall("page", _)));
+    fn cx(bot: &Bot, author: u64) -> Ctx<'_> {
+        Ctx { bot, author: Some(Id::new(author)), guild: Some(Id::new(1)), permissions: None }
     }
 
     #[tokio::test]

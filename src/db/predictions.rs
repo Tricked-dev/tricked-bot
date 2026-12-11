@@ -4,7 +4,7 @@ use anyhow::Result;
 use deadpool_postgres::Pool;
 use tokio_postgres::Row;
 
-use super::sql_id;
+use super::{execute, query, sql_id};
 
 /// Open predictions one person can have at a time, so the bot can't promise a channel a flood of follow-ups.
 const OPEN_PER_USER: i64 = 3;
@@ -65,19 +65,17 @@ pub async fn add(
 /// Claims due predictions for ten minutes without deleting them. Concurrent workers skip claimed rows; a crashed
 /// worker's lease expires. Versions prevent an old worker from acknowledging a newer claim.
 pub async fn claim_due(pool: &Pool, limit: i64) -> Result<Vec<Prediction>> {
-    let rows = pool
-        .get()
-        .await?
-        .query(
-            "UPDATE prediction SET retry_at = now() + interval '10 minutes', claim_version = claim_version + 1
-             WHERE id IN (
-                 SELECT id FROM prediction WHERE due_at <= now() AND retry_at <= now()
-                 ORDER BY due_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
-             RETURNING id, claim_version, channel_id, message_id, user_id, claim,
-                 extract(epoch FROM now() - made_at)::bigint AS age_secs",
-            &[&limit],
-        )
-        .await?;
+    let rows = query(
+        pool,
+        "UPDATE prediction SET retry_at = now() + interval '10 minutes', claim_version = claim_version + 1
+         WHERE id IN (
+             SELECT id FROM prediction WHERE due_at <= now() AND retry_at <= now()
+             ORDER BY due_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
+         RETURNING id, claim_version, channel_id, message_id, user_id, claim,
+             extract(epoch FROM now() - made_at)::bigint AS age_secs",
+        &[&limit],
+    )
+    .await?;
     Ok(rows.iter().map(Prediction::from).collect())
 }
 
@@ -89,7 +87,7 @@ pub async fn finish(pool: &Pool, prediction: &Prediction, delivered: bool) -> Re
     } else {
         "UPDATE prediction SET retry_at = now() + interval '1 minute' WHERE id = $1 AND claim_version = $2"
     };
-    Ok(pool.get().await?.execute(sql, &[&prediction.id, &prediction.claim_version]).await? == 1)
+    Ok(execute(pool, sql, &[&prediction.id, &prediction.claim_version]).await? == 1)
 }
 
 #[cfg(test)]

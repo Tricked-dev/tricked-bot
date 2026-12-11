@@ -194,23 +194,31 @@ impl Setting {
 
     /// The setting's value in `settings`, as [`Self::apply`] takes it.
     fn value(self, settings: &Settings) -> String {
-        let on = |on: bool| if on { "on" } else { "off" }.to_owned();
         match self {
             Self::UserLimit => settings.user_limit.to_string(),
             Self::ChannelLimit => settings.channel_limit.to_string(),
             Self::AiChannels if settings.ai_channels.is_empty() => "all".to_owned(),
             Self::AiChannels => settings.ai_channels.iter().map(|id| format!("<#{id}>")).collect::<Vec<_>>().join(" "),
-            Self::Quizzes => on(settings.quizzes),
-            Self::Ai => on(settings.ai),
-            Self::Responders => on(settings.gags.responders),
-            Self::DadJokes => on(settings.gags.dad_jokes),
-            Self::Topic => on(settings.gags.topic),
-            Self::Nicknames => on(settings.gags.nicknames),
-            Self::Ratewaifu => on(settings.gags.ratewaifu),
-            Self::Zalgo => on(settings.gags.zalgo),
-            Self::Shuffle => on(settings.gags.shuffle),
-            Self::Calc => on(settings.gags.calc),
+            _ => if self.switch(&mut settings.clone()).is_some_and(|on| *on) { "on" } else { "off" }.to_owned(),
         }
+    }
+
+    /// The switch this setting turns on and off, unless it takes another kind of value.
+    fn switch(self, settings: &mut Settings) -> Option<&mut bool> {
+        let gags = &mut settings.gags;
+        Some(match self {
+            Self::UserLimit | Self::ChannelLimit | Self::AiChannels => return None,
+            Self::Quizzes => &mut settings.quizzes,
+            Self::Ai => &mut settings.ai,
+            Self::Responders => &mut gags.responders,
+            Self::DadJokes => &mut gags.dad_jokes,
+            Self::Topic => &mut gags.topic,
+            Self::Nicknames => &mut gags.nicknames,
+            Self::Ratewaifu => &mut gags.ratewaifu,
+            Self::Zalgo => &mut gags.zalgo,
+            Self::Shuffle => &mut gags.shuffle,
+            Self::Calc => &mut gags.calc,
+        })
     }
 
     /// Sets the setting in `settings` from `value`; `default` restores its default. An invalid value changes nothing.
@@ -232,25 +240,15 @@ impl Setting {
     }
 
     fn set(self, settings: &mut Settings, value: &str) -> Result<(), String> {
-        let toggle = |slot: &mut bool| -> Result<(), String> {
-            *slot = parse_toggle(value)?;
-            Ok(())
-        };
-        let gags = &mut settings.gags;
         match self {
             Self::UserLimit => settings.user_limit = Quota::parse(value)?,
             Self::ChannelLimit => settings.channel_limit = Quota::parse(value)?,
             Self::AiChannels => settings.ai_channels = parse_channels(value)?,
-            Self::Quizzes => toggle(&mut settings.quizzes)?,
-            Self::Ai => toggle(&mut settings.ai)?,
-            Self::Responders => toggle(&mut gags.responders)?,
-            Self::DadJokes => toggle(&mut gags.dad_jokes)?,
-            Self::Topic => toggle(&mut gags.topic)?,
-            Self::Nicknames => toggle(&mut gags.nicknames)?,
-            Self::Ratewaifu => toggle(&mut gags.ratewaifu)?,
-            Self::Zalgo => toggle(&mut gags.zalgo)?,
-            Self::Shuffle => toggle(&mut gags.shuffle)?,
-            Self::Calc => toggle(&mut gags.calc)?,
+            _ => {
+                if let Some(on) = self.switch(settings) {
+                    *on = parse_toggle(value)?;
+                }
+            }
         }
         Ok(())
     }

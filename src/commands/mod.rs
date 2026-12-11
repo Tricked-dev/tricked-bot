@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Every slash command.
-pub fn registry() -> Result<Registry<Bot>> {
+pub fn registry() -> Registry {
     let mut entries = vec![
         Entry::of::<config::Config>(),
         Entry::of::<leaderboard::Leaderboard>(),
@@ -25,7 +25,7 @@ pub fn registry() -> Result<Registry<Bot>> {
         Entry::of::<translate::Translate>(),
     ];
     entries.extend(currency::entries());
-    Ok(Registry::new(entries)?)
+    Registry::new(entries)
 }
 
 /// Registers the commands in the configured guild, replacing whatever was there.
@@ -48,7 +48,7 @@ pub async fn handle(bot: &Bot, interaction: &Interaction) -> Result<()> {
 mod tests {
     #[test]
     fn every_command_is_valid_for_discord() {
-        let names: Vec<_> = super::registry().unwrap().commands().into_iter().map(|command| command.name).collect();
+        let names: Vec<_> = super::registry().commands().into_iter().map(|command| command.name).collect();
         assert_eq!(names, ["cad", "config", "euro", "leaderboard", "level", "pln", "qalc", "translate", "usd", "yen"]);
     }
 }

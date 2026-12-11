@@ -1,7 +1,6 @@
 //! `/qalc`: a calculation with Qalculate!.
 
 use crate::{
-    bot::Bot,
     command,
     framework::{Command, CommandError, Ctx, Reply},
     services::qalc,
@@ -15,8 +14,8 @@ command! {
     }
 }
 
-impl Command<Bot> for Qalc {
-    async fn run(self, _: Ctx<'_, Bot>) -> Result<Reply, CommandError> {
+impl Command for Qalc {
+    async fn run(self, _: Ctx<'_>) -> Result<Reply, CommandError> {
         Ok(Reply::new(qalc::answer(&self.expression).await))
     }
 }

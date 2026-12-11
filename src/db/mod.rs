@@ -9,6 +9,7 @@ pub mod voice;
 
 use anyhow::Result;
 use deadpool_postgres::{Manager, Pool};
+use tokio_postgres::{Row, types::ToSql};
 
 pub use memories::Memory;
 pub use predictions::Prediction;
@@ -42,6 +43,27 @@ pub async fn migrate(pool: &Pool) -> Result<()> {
         client.batch_execute(migration).await?;
     }
     Ok(())
+}
+
+/// A statement's parameters.
+type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
+
+/// Runs `sql` on a pooled connection, prepared once per connection, and returns how many rows it changed.
+async fn execute(pool: &Pool, sql: &str, params: Params<'_>) -> Result<u64> {
+    let client = pool.get().await?;
+    Ok(client.execute(&client.prepare_cached(sql).await?, params).await?)
+}
+
+/// The rows `sql` returns.
+async fn query(pool: &Pool, sql: &str, params: Params<'_>) -> Result<Vec<Row>> {
+    let client = pool.get().await?;
+    Ok(client.query(&client.prepare_cached(sql).await?, params).await?)
+}
+
+/// The row `sql` returns, if any.
+async fn query_opt(pool: &Pool, sql: &str, params: Params<'_>) -> Result<Option<Row>> {
+    let client = pool.get().await?;
+    Ok(client.query_opt(&client.prepare_cached(sql).await?, params).await?)
 }
 
 /// Discord snowflakes fit in 63 bits, so the cast is lossless.
