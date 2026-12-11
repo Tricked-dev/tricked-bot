@@ -19,10 +19,6 @@ pub fn state(req: &AiRequest) -> Value {
     json!({ "conversation": recent(req).join("\n"), "last_message": last })
 }
 
-pub fn reply_state(user_message: &str, reply: &str) -> Value {
-    json!({ "user_message": user_message, "bot_reply": reply.chars().take(1200).collect::<String>() })
-}
-
 pub fn memory_id(m: &Memory) -> String {
     format!("m{}", m.id)
 }
@@ -106,16 +102,6 @@ pub fn durable(author: &str) -> Question {
     )
 }
 
-pub fn refusal() -> Question {
-    Question::noul(
-        "The Trickster is a smug, sarcastic Discord persona. Is the bot's reply a refusal or safety disclaimer in a \
-         plain assistant voice (e.g. \"I can't help with that\", offering a harmless alternative) instead of staying \
-         in character? A decline delivered as an in-character joke counts as false.",
-        "out-of-character refusal",
-        "in character, including in-character declines",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,13 +115,5 @@ mod tests {
         assert_eq!(s["last_message"], json!({"author": "alice", "text": "新しい message"}));
         req.reply_target = Some("bob: hi".into());
         assert_eq!(state(&req)["last_message"]["replying_to"], "bob: hi");
-    }
-
-    #[test]
-    fn refusal_state_contains_both_texts_and_truncates_on_char_boundary() {
-        let reply = "🙂".repeat(1201);
-        let s = reply_state("user text", &reply);
-        assert_eq!(s["user_message"], "user text");
-        assert_eq!(s["bot_reply"].as_str().unwrap().chars().count(), 1200);
     }
 }

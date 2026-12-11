@@ -21,8 +21,8 @@ const EDIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500
 
 /// A reply stream that ran to the end.
 pub(super) struct Streamed {
-    /// The posted message and the last text Discord accepted, or `None` when nothing presentable came.
-    pub posted: Option<(Id<MessageMarker>, String)>,
+    /// Whether a message was posted; not when nothing presentable came.
+    pub posted: bool,
     /// Everything the model sent, directives included.
     pub raw: String,
 }
@@ -97,7 +97,7 @@ pub(super) async fn stream_to_discord(
         }
         if finished {
             timing::record(source, "stream_total", started);
-            return failure.is_none().then(|| Streamed { posted: message_id.map(|id| (id, last_sent)), raw });
+            return failure.is_none().then(|| Streamed { posted: message_id.is_some(), raw });
         }
     }
 }

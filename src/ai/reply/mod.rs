@@ -26,7 +26,7 @@ use self::{
     post::{Payload, PostedSlot, post},
     stream::{Streamed, stream_to_discord},
 };
-use super::{AiRequest, output, predictions, prompt, recall, refusal, timing};
+use super::{AiRequest, output, predictions, prompt, recall, timing};
 use crate::{bot::Bot, db};
 
 /// A newer message from the same person replaces their unfinished reply, at most this many times per chain.
@@ -239,7 +239,7 @@ async fn reply(bot: &Bot, req: &AiRequest, posted_slot: &Arc<PostedSlot>, genera
     let directives = output::directives(&raw);
     let gif = async {
         if let Some(query) = &directives.gif {
-            attach_gif(bot, req, query, posted.is_some(), posted_slot).await;
+            attach_gif(bot, req, query, posted, posted_slot).await;
         }
     };
     let prediction = async {
@@ -255,9 +255,6 @@ async fn reply(bot: &Bot, req: &AiRequest, posted_slot: &Arc<PostedSlot>, genera
         }
     };
     tokio::join!(audio, prediction);
-    if let Some(posted) = posted {
-        refusal::check_and_replace(bot, req, user.as_ref(), &memories, posted).await;
-    }
     Ok(())
 }
 

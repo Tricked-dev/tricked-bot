@@ -105,9 +105,6 @@ pub struct Config {
     /// Disables both incoming transcription and outgoing voice messages.
     #[arg(long, env)]
     pub disable_voice: bool,
-    /// Optional model for refusal style rewrites. Disabled by default: style false positives can corrupt valid replies.
-    #[arg(long, env)]
-    pub openrouter_fallback_model: Option<String>,
     /// Lets replies search any GIF through Klipy. Without it they pick from a fixed set of keyless anime reactions.
     #[arg(long, env)]
     pub klipy_api_key: Option<String>,
@@ -171,8 +168,6 @@ pub struct Config {
     /// Minimum seconds between two rulings or polls in one channel.
     #[arg(long, env, default_value = "3600")]
     pub decider_ruling_cooldown_secs: u64,
-    #[arg(long, env, default_value = "0.9")]
-    pub decider_refusal_threshold: f32,
 }
 
 impl Config {

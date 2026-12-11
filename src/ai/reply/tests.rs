@@ -210,7 +210,7 @@ async fn newer_messages_and_text_edits_replace_a_reply() {
 #[tokio::test]
 async fn completed_short_stream_is_posted_presentably() {
     let (result, requests) = run_stream(deltas(&["The Trickster: Hi."])).await;
-    assert_eq!(result.unwrap().posted.unwrap().1, "hi");
+    assert!(result.unwrap().posted);
     assert_eq!(requests, ["hi"]);
 }
 
@@ -225,14 +225,15 @@ async fn first_post_waits_for_a_word_boundary_instead_of_a_letter() {
 #[tokio::test]
 async fn completed_stream_flushes_final_text() {
     let (result, requests) = run_stream(deltas(&["Hi", " there"])).await;
-    assert_eq!(result.unwrap().posted.unwrap().1, "hi there");
+    assert!(result.unwrap().posted);
     assert_eq!(requests, ["hi there"]);
 }
 
 #[tokio::test]
-async fn failed_final_edit_returns_last_successfully_posted_text() {
-    let (result, _) = run_stream(deltas(&["Hi ", "final failure"])).await;
-    assert_eq!(result.unwrap().posted.unwrap().1.trim(), "hi");
+async fn a_failed_final_edit_still_counts_as_posted() {
+    let (result, requests) = run_stream(deltas(&["Hi ", "final failure"])).await;
+    assert!(result.unwrap().posted, "the first post stands, so GIFs and voice still attach to it");
+    assert_eq!(requests, ["hi ", "hi final failure", "hi final failure"], "the refused edit is retried once");
 }
 
 #[tokio::test]
