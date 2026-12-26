@@ -80,8 +80,15 @@ pub(super) async fn stream_to_discord(
                         Ok(_) => last_sent = text,
                         Err(error) => {
                             tracing::warn!("AI message update failed: {error}");
-                            // Retry on the next tick or the final flush, even if no more text arrives.
-                            changed = true;
+                            if finished {
+                                // There is no later flush, so the final edit gets its one retry now.
+                                if let Err(error) = http.update_message(channel_id, id).content(Some(&text)).await {
+                                    tracing::warn!("AI message update retry failed: {error}");
+                                }
+                            } else {
+                                // Retry on the next tick or the final flush, even if no more text arrives.
+                                changed = true;
+                            }
                         }
                     }
                 } else if finished || text.split_whitespace().count() >= 2 || text.ends_with(char::is_whitespace) {
