@@ -51,10 +51,27 @@ struct ExchangeRateResponse {
     rates: HashMap<String, f64>,
 }
 
-/// Fetches USD-based rates from open.er-api.com (free, no API key required).
-async fn fetch(client: &reqwest::Client) -> Result<CurrencyRates> {
+/// USD-based rates, no API key required. Tried in order; both return [`ExchangeRateResponse`].
+const SOURCES: [&str; 2] =
+    ["https://open.er-api.com/v6/latest/USD", "https://allratestoday.com/api/compat/exchangerate-api/v6/latest/USD"];
+
+/// Long enough for a slow reply, short enough that an unreachable source does not hold up the next one.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Fetches rates from the first of `sources` that answers.
+async fn fetch(client: &reqwest::Client, sources: &[&str]) -> Result<CurrencyRates> {
+    for source in sources {
+        match fetch_from(client, source).await {
+            Ok(rates) => return Ok(rates),
+            Err(error) => tracing::warn!("Failed to fetch currency rates from {source}: {error}"),
+        }
+    }
+    bail!("no exchange rate source answered")
+}
+
+async fn fetch_from(client: &reqwest::Client, source: &str) -> Result<CurrencyRates> {
     let data: ExchangeRateResponse =
-        client.get("https://open.er-api.com/v6/latest/USD").send().await?.error_for_status()?.json().await?;
+        client.get(source).timeout(TIMEOUT).send().await?.error_for_status()?.json().await?;
     if data.result != "success" {
         bail!("exchange rate API returned {:?}", data.result);
     }
@@ -71,7 +88,7 @@ async fn refresh_forever(bot: Arc<Bot>) -> ! {
     let mut interval = tokio::time::interval(Duration::from_hours(6));
     loop {
         interval.tick().await;
-        match fetch(&bot.web).await {
+        match fetch(&bot.web, &SOURCES).await {
             Ok(rates) => {
                 tracing::info!("Loaded {} currency exchange rates", rates.0.len());
                 *write(&bot.currency) = rates;
@@ -92,5 +109,29 @@ mod tests {
             rates.convert(10.0, EUR),
             "🇪🇺 **€10.00 EUR** converts to:\n\n💵 **$20.00 USD**\n🇯🇵 **¥2000.00 JPY**\n🇵🇱 **80.00 PLN**\n🇨🇦 **C$27.20 CAD**"
         );
+    }
+
+    #[tokio::test]
+    async fn falls_through_to_the_next_source() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let replies =
+                [("503 Service Unavailable", "{}"), ("200 OK", r#"{"result":"success","rates":{"EUR":0.5}}"#)];
+            for (status, body) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 1024]).await;
+                let length = body.len();
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let (down, up) = (format!("http://{address}/down"), format!("http://{address}/up"));
+        let rates = fetch(&reqwest::Client::new(), &[&down, &up]).await.unwrap();
+        assert_eq!(rates.per_usd(EUR), 0.5);
+        assert!(fetch(&reqwest::Client::new(), &[]).await.is_err());
     }
 }
